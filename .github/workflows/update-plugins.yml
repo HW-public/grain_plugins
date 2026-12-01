@@ -11,6 +11,7 @@ on:
       - 'pdk-as/**'
       - 'scripts/**'
       - '.github/workflows/update-plugins.yml'
+  workflow_dispatch:
 
 permissions:
   contents: write
