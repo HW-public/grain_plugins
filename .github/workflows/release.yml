@@ -10,6 +10,10 @@ permissions:
 jobs:
   release:
     runs-on: ubuntu-latest
+    env:
+      CARGO_NET_RETRY: '10'
+      CARGO_HTTP_TIMEOUT: '60'
+      CARGO_HTTP_MULTIPLEXING: 'false'
     steps:
       - name: Checkout
         uses: actions/checkout@v4
@@ -30,6 +34,9 @@ jobs:
         uses: dtolnay/rust-toolchain@stable
         with:
           targets: wasm32-unknown-unknown
+
+      - name: Cache Rust dependencies
+        uses: Swatinem/rust-cache@v2
 
       - name: Write signing key
         env:
