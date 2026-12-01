@@ -5,7 +5,7 @@
 `indexOf` 线性扫描。
 
 - package：`vdm8.com`
-- 类型：`bangumi`，author `grain-engine`，version `v1.0.0`
+- 类型：`bangumi`，author `grain-engine`，version `v1.0.1`
 - 编码：UTF-8；请求需桌面 UA，响应 header 额外带 `Referer: https://www.vdm8.com/`
 
 ## 构建

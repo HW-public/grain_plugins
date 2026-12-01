@@ -26,7 +26,7 @@ import { urlencode } from "../../../pdk-as/src/util/urlencode";
 export * from "../../../pdk-as/src/index";
 
 setMeta(
-  '{"name":"V动漫","version":"v1.0.0","type":"bangumi","package":"vdm8.com","author":"grain-engine","lang":"zh-cn","webSite":"https://www.vdm8.com","nsfw":false}',
+  '{"name":"V动漫","version":"v1.0.1","type":"bangumi","package":"vdm8.com","author":"grain-engine","lang":"zh-cn","webSite":"https://www.vdm8.com","nsfw":false}',
 );
 
 const BASE: string = "https://www.vdm8.com";
