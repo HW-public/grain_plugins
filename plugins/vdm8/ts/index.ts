@@ -672,29 +672,31 @@ class WatchTask extends Task {
 
   step(): string | null {
     if (this.url.length == 0) return this.fail("plugin", "watch url required");
-    while (true) {
-      if (this.call == null) {
-        if (this.idx >= this.candidates.length) {
-          log(2, "[vdm8] no playable source for " + this.url);
-          return this.fail("plugin", "no playable source found", this.url);
-        }
-        this.call = httpGet(this.candidates[this.idx], REQ_HEADERS);
-        return null;
+    // 每次 step 最多推进一个 HTTP：发起或收割，处理完必须让出，
+    // 避免连续多请求把 fuel 跑光（真机日志：all fuel consumed）。
+    if (this.call == null) {
+      if (this.idx >= this.candidates.length) {
+        log(2, "[vdm8] no playable source for " + this.url);
+        return this.fail("plugin", "no playable source found", this.url);
       }
-
-      const resp = this.call!.poll();
-      if (resp == null) return null;
-      this.call = null;
-
-      const body = extractHostBody(resp);
-      if (body.length > 0) {
-        const direct = extractDirectUrl(body);
-        if (direct.length > 0 && isMediaUrl(direct)) {
-          return '{"url":' + jsonQuote(direct) + ',"headers":' + REQ_HEADERS + "}";
-        }
-      }
-      this.idx++;
+      this.call = httpGet(this.candidates[this.idx], REQ_HEADERS);
+      return null;
     }
+
+    const resp = this.call!.poll();
+    if (resp == null) return null;
+    this.call = null;
+
+    const body = extractHostBody(resp);
+    if (body.length > 0) {
+      const direct = extractDirectUrl(body);
+      if (direct.length > 0 && isMediaUrl(direct)) {
+        return '{"url":' + jsonQuote(direct) + ',"headers":' + REQ_HEADERS + "}";
+      }
+    }
+    this.idx++;
+    // 还有候选：让出，下次 step 再试；没有候选：下次 step 报错。
+    return null;
   }
 }
 

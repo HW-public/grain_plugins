@@ -49,13 +49,13 @@
     {
       "package": "vdm8.com",
       "name": "V动漫",
-      "version": "v1.0.0",
+      "version": "v1.0.1",
       "site": "vdm8.com",
       "impl": "ts",
       "file": "plugin_vdm8_ts.wasm",
       "url": "https://raw.githubusercontent.com/HW-public/grain_plugins/main/raw/plugin_vdm8_ts.wasm",
-      "sha256": "9c0dfb778bc1042f6e68cde2ca37c564996859c2b7fea620f840349f88ddc2ec",
-      "signature": "f1b796678de9876c7d5ba3f30d5a46b9f337c2c7893c741d657d3c3085d279883e1d5fdc4c7b4e70352bbede78f3504cffd797486046b2986100de558ffc8100"
+      "sha256": "efd91a7705f73e9c83d055f05f42b8d609424d57d4c6116c9f61cd8a5c69887e",
+      "signature": "92221b0cfffe5b41808a393e5cbd31fe01f98cc614f7b429078bb35ca6f2c65e62e9a68e176aa1de959cea2bc082d7fb5679c562937d3ac4d61172b79539bd0b"
     }
   ]
 }
