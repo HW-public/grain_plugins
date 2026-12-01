@@ -6,8 +6,12 @@ grain 引擎插件分发仓库：集中托管插件源码，CI 编译为 WebAsse
 宿主侧按以下固定地址拉取清单，校验 sha256 与签名后再安装：
 
 ```
-https://github.com/HW-public/grain_plugins/releases/latest/download/manifest.json
+https://github.com/HW-public/grain_plugins/releases/download/plugins-latest/manifest.json
 ```
+
+推送 `plugins/`、`pdk-as/` 或 `scripts/` 下的源码到 `main` 后，
+`update-plugins.yml` 会自动构建、签名并覆盖发布到 `plugins-latest` Release；
+`release.yml` 仍保留，用于打 `v*` tag 时生成不可变的历史版本。
 
 ## 目录结构
 
@@ -20,12 +24,14 @@ grain_plugins/
 │   ├── 360zy/                 # 360资源（maccms API）
 │   │   ├── rust/              # Rust 实现（Cargo.toml + src/lib.rs）
 │   │   └── ts/                # TypeScript 实现（index.ts，产物 build/*.wasm）
-│   └── bili-wbi/              # 哔哩哔哩 WBI
-│       ├── rust/
-│       └── ts/
+│   ├── bili-wbi/              # 哔哩哔哩 WBI
+│   │   ├── rust/
+│   │   └── ts/
+│   └── vdm8/ts/               # V动漫（TS）
 ├── pdk-as/                    # AssemblyScript PDK（build.sh + src/ + probe/ + selftest/）
 ├── scripts/build_dist.sh      # 按语言构建 → 签名 → 生成 manifest.json
-├── .github/workflows/release.yml
+├── .github/workflows/update-plugins.yml # main 源码推送 → plugins-latest Release
+├── .github/workflows/release.yml        # v* tag → 历史版本 Release
 ├── dist/                      # 构建产物（不入库）
 └── target/                    # cargo 产物（不入库）
 ```
@@ -40,7 +46,7 @@ TS 插件不依赖 `grain_engine` 仓库，PDK 就在本仓库的 `pdk-as/`。
 
 ## TypeScript / AssemblyScript 插件
 
-除 Rust 插件外，仓库还内置一套面向 ABI v0.2 的 AssemblyScript PDK 与两个 TS 插件：
+除 Rust 插件外，仓库还内置一套面向 ABI v0.2 的 AssemblyScript PDK 与三个 TS 插件：
 
 ```
 grain_plugins/
@@ -53,7 +59,8 @@ grain_plugins/
 │   └── README.md              # PDK 用法、模块表、ABI 约定
 └── plugins/
     ├── 360zy/ts/              # 360资源（TS），入口 index.ts
-    └── bili-wbi/ts/           # 哔哩哔哩 WBI（TS），入口 index.ts
+    ├── bili-wbi/ts/           # 哔哩哔哩 WBI（TS），入口 index.ts
+    └── vdm8/ts/               # V动漫（TS），入口 index.ts
 ```
 
 构建前置：Node.js 20+（`npx` 随 npm 提供）。首次构建先安装 PDK 依赖：
@@ -62,15 +69,16 @@ grain_plugins/
 cd pdk-as && npm ci
 ```
 
-`scripts/build_dist.sh` 在 Rust 构建之后调用 `bash pdk-as/build.sh` 构建两个 TS 插件，
+`scripts/build_dist.sh` 在 Rust 构建之后调用 `bash pdk-as/build.sh` 构建全部 TS 插件，
 各插件产物统一走 sha256 + Ed25519 签名并写入同一份 `manifest.json`。
 
 | 实现 | package | name | version | wasm 文件 |
 | --- | --- | --- | --- | --- |
-| Rust | `360zy.com` | 360资源 | v0.0.2 | `plugin_360zy.wasm` |
-| Rust | `bilibili.com.wbi` | 哔哩哔哩(WBI) | v0.1.0 | `plugin_bili_wbi.wasm` |
+| Rust | `360zy.com` | 360资源 | v0.0.2 | `plugin_360zy_rust.wasm` |
+| Rust | `bilibili.com.wbi` | 哔哩哔哩(WBI) | v0.1.0 | `plugin_bili_wbi_rust.wasm` |
 | TS | `360zy.com.ts` | 360资源 (TS) | v0.0.2 | `plugin_360zy_ts.wasm` |
 | TS | `bilibili.com.wbi.ts` | 哔哩哔哩(WBI·TS) | v0.1.0 | `plugin_bili_wbi_ts.wasm` |
+| TS | `vdm8.com` | V动漫 | v1.0.1 | `plugin_vdm8_ts.wasm` |
 
 TS 插件使用带 `.ts` 后缀的独立 package id，因此与同名 Rust 插件可并存安装、互不覆盖。
 
@@ -91,8 +99,8 @@ TS 插件采用同步状态机模型：**没有 `async/await`**。宿主同步�
       "package": "360zy.com",
       "name": "360资源",
       "version": "v0.0.2",
-      "file": "plugin_360zy.wasm",
-      "url": "https://github.com/HW-public/grain_plugins/releases/download/v0.1.0/plugin_360zy.wasm",
+      "file": "plugin_360zy_rust.wasm",
+      "url": "https://github.com/HW-public/grain_plugins/releases/download/v0.1.0/plugin_360zy_rust.wasm",
       "sha256": "<64 位小写 hex>",
       "signature": "<128 位小写 hex>"
     }
@@ -160,7 +168,7 @@ afc918b1 eb5175ae 59ab3ae7 783e843a c7404316 b84dfad0 ad5c0b76 b95c26cb
    `package`（如 `x.com` / `x.com.ts`），并用相同 `site` 归组。
 4. 本地跑一次 `scripts/build_dist.sh` 确认产物与签名正常；
    产物文件名自动为 `plugin_<slug>_<impl>.wasm`。
-5. 按下面的发布流程打 tag。
+5. 推送 `main` 即更新 `plugins-latest`；需要留历史快照时再按发布流程打 `v*` tag。
 
 ## 本地构建
 
@@ -190,22 +198,39 @@ CI 跑在 Linux 上，该段不生效。
 
 ## 发布流程
 
-打 tag 即发布：
+### 日常更新（推荐）
+
+新增或修改插件源码后直接推送 `main`：
+
+```bash
+git push origin main
+```
+
+`.github/workflows/update-plugins.yml` 在 `plugins/`、`pdk-as/`、`scripts/`
+或该工作流自身变化时执行：
+
+1. 检出本仓库，并把 `grain_engine` 克隆到 workspace 上一级（供 Rust PDK 路径依赖使用）；
+2. 安装 Node.js 20、执行 `cd pdk-as && npm ci`，安装 stable Rust 与 wasm32 目标；
+3. 从 secret 写出签名私钥到 runner 临时文件；
+4. 执行 `scripts/build_dist.sh`，自动发现并构建全部插件（当前 Rust 2 + TS 3）；
+5. 将 `dist/*.wasm`、`manifest.json`、`public.hex` 覆盖发布到固定 tag
+   `plugins-latest` 的 Release。
+
+App 始终从这个固定 Release 拉取最新清单和插件；无需维护 `raw/` 目录，
+也无需手工计算 sha256、签名或编辑清单。改插件版本号时修改源码元数据即可，
+App 据此提示更新。
+
+### 历史版本
+
+需要不可变的历史快照时再打 tag：
 
 ```bash
 git tag v0.1.0
 git push origin v0.1.0
 ```
 
-`.github/workflows/release.yml` 在 `v*` tag 推送时执行：
-
-1. 检出本仓库；
-2. 把 `grain_engine` 克隆到 workspace 上一级（供 Rust PDK 路径依赖使用）；
-3. 安装 Node.js 20 并执行 `cd pdk-as && npm ci`；
-4. 安装 stable 工具链与 wasm32 目标；
-5. 从 secret 写出签名私钥到 runner 临时文件；
-6. 执行 `scripts/build_dist.sh`（Rust 2 枚 + TS 2 枚）；
-7. `gh release create` 上传 `dist/*`。
+`.github/workflows/release.yml` 会用相同构建链路创建该 tag 的 Release；
+manifest 中的插件下载 URL 指向对应 tag。
 
 ## 配置签名 secret
 
@@ -228,14 +253,16 @@ git push origin v0.1.0
 
 ## English summary
 
-`grain_plugins` is the plugin distribution repository for the grain engine. Rust plugin
-sources live under `plugins/`, while two TypeScript plugins under `plugins-ts/` are built with
-the bundled AssemblyScript PDK in `pdk-as/` (their package ids carry a `.ts` suffix so they
-coexist with the Rust originals). All four artifacts are compiled to wasm, hashed with
-SHA-256, signed with Ed25519 over the UTF-8 message `{package}|{version}|{sha256}`, and
-published as GitHub Release assets alongside a `manifest.json` (schema 1). Hosts fetch
-`https://github.com/HW-public/grain_plugins/releases/latest/download/manifest.json`, verify
-the hash and signature against the bundled public key (`keys/public.hex`), and install only
-after verification passes. Pushing a `v*` tag triggers the release workflow; the signing key
-is provided via the `PLUGIN_SIGNING_KEY` Actions secret. Signatures establish provenance and
+`grain_plugins` is the plugin distribution repository for the grain engine. Plugin sources
+live under `plugins/`, with Rust and TypeScript/AssemblyScript implementations built by the
+same pipeline. All five current artifacts (two Rust and three TS) are compiled to wasm,
+hashed with SHA-256, signed with Ed25519 over the UTF-8 message
+`{package}|{version}|{sha256}`, and published as GitHub Release assets alongside a
+`manifest.json` (schema 1). Hosts fetch
+`https://github.com/HW-public/grain_plugins/releases/download/plugins-latest/manifest.json`,
+verify the hash and signature against the bundled public key (`keys/public.hex`), and install
+only after verification passes. Pushing plugin source changes to `main` triggers
+`update-plugins.yml`, which rebuilds, signs and overwrites the `plugins-latest` release;
+pushing a `v*` tag additionally creates an immutable historical release. The signing key is
+provided via the `PLUGIN_SIGNING_KEY` Actions secret. Signatures establish provenance and
 integrity only; plugin capabilities remain constrained by the host sandbox.
