@@ -185,7 +185,9 @@ bash scripts/build_dist.sh
 ```
 
 产物写入 `dist/`：Rust 2 + TS 3（360zy / bili-wbi / vdm8）共五个 wasm、`manifest.json`、`public.hex`。
-`dist/` 每次构建前清空。
+`dist/` 每次构建前清空。打包前会运行 `scripts/probe_vdm8_watch.mjs`，用真实 wasm
+和假宿主响应回归 V 动漫多线路状态机：每次 `step()` 最多发起一个 HTTP，
+全部失败可进入错误终态，命中直链后立即停止；探针失败会阻断发布。
 
 `scripts/build_dist.sh` 会自动探测 `python3` / `python` / `py`
 （Windows Git Bash 下 `python3` 可能是应用商店占位符，脚本会实际执行一次确认）。

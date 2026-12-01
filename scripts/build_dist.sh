@@ -64,6 +64,12 @@ for dir in "$ROOT"/plugins/*/ts; do
     bash "$ROOT/pdk-as/build.sh" "$dir/index.ts" "$out"
 done
 
+# V动漫多线路回归探针：真实 wasm + 假宿主响应，锁定「每次 step 最多
+# 发起一个 HTTP」。失败即中断发布，避免 fuel 回归再次进入 Release。
+echo "==> vdm8 watch state-machine probe"
+node "$ROOT/scripts/probe_vdm8_watch.mjs" \
+    "$ROOT/plugins/vdm8/ts/build/plugin_vdm8_ts.wasm"
+
 rm -rf "$DIST"
 mkdir -p "$DIST"
 
