@@ -10,6 +10,9 @@ on:
       - 'plugins/**'
       - 'pdk-as/**'
       - 'scripts/**'
+      - 'Cargo.toml'
+      - 'Cargo.lock'
+      - 'keys/**'
       - '.github/workflows/update-plugins.yml'
   workflow_dispatch:
 

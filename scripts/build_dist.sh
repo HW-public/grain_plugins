@@ -70,6 +70,12 @@ echo "==> vdm8 watch state-machine probe"
 node "$ROOT/scripts/probe_vdm8_watch.mjs" \
     "$ROOT/plugins/vdm8/ts/build/plugin_vdm8_ts.wasm"
 
+# bili-wbi watch 探针：真实 wasm + 假宿主响应，锁定 nav → 签名 → playurl
+# 多阶段流程每次 step 最多一个 HTTP，防止 fuel 回归进入 Release。
+echo "==> bili-wbi watch state-machine probe"
+node "$ROOT/scripts/probe_bili_wbi_watch.mjs" \
+    "$ROOT/plugins/bili-wbi/ts/build/plugin_bili_wbi_ts.wasm"
+
 rm -rf "$DIST"
 mkdir -p "$DIST"
 

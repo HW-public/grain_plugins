@@ -17,7 +17,7 @@ bash pdk-as/build.sh plugins/vdm8/ts/index.ts \
   plugins/vdm8/ts/build/plugin_vdm8_ts.wasm
 ```
 
-产物：`plugins/vdm8/ts/build/plugin_vdm8_ts.wasm`（约 48 KB）。
+产物：`plugins/vdm8/ts/build/plugin_vdm8_ts.wasm`（约 58 KB）。
 
 ## 站点结构
 

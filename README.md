@@ -185,9 +185,15 @@ bash scripts/build_dist.sh
 ```
 
 产物写入 `dist/`：Rust 2 + TS 3（360zy / bili-wbi / vdm8）共五个 wasm、`manifest.json`、`public.hex`。
-`dist/` 每次构建前清空。打包前会运行 `scripts/probe_vdm8_watch.mjs`，用真实 wasm
-和假宿主响应回归 V 动漫多线路状态机：每次 `step()` 最多发起一个 HTTP，
-全部失败可进入错误终态，命中直链后立即停止；探针失败会阻断发布。
+`dist/` 每次构建前清空。打包前会运行 `scripts/probe_vdm8_watch.mjs` 与
+`scripts/probe_bili_wbi_watch.mjs`，用真实 wasm 和假宿主响应回归多请求状态机：
+
+- V 动漫 `watch`：逐条尝试 sid 1..8，每次 `step()` 最多发起一个 HTTP，
+  全部失败进入错误终态，命中直链后立即停止；
+- 哔哩哔哩 `watch`：nav → WBI 签名 → playurl 三阶段，每次 `step()` 最多一个 HTTP，
+  覆盖成功、源站风控（`-412`）、nav 缺 `Date` 头与非法输入四种终态。
+
+任一探针失败都会阻断发布。
 
 `scripts/build_dist.sh` 会自动探测 `python3` / `python` / `py`
 （Windows Git Bash 下 `python3` 可能是应用商店占位符，脚本会实际执行一次确认）。

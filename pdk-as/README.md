@@ -83,6 +83,11 @@ bash pdk-as/build.sh plugins/360zy/ts/index.ts \
 | `src/meta.ts` | `setMeta`/`metadata_json` |
 | `src/index.ts` | 统一入口 + 蛇形 ABI 包装（`take_result`/`last_error`/`free_result`） |
 | `src/abort.ts` | 自定义 abort（不产生 `env.abort` import） |
+| `src/util/json.ts` | 极简 JSON 解析/序列化（`JsonValue`/`parseJson`/`stringifyJson`） |
+| `src/util/urlencode.ts` | RFC 3986 percent 编码（unreserved 之外转大写 `%XX`） |
+| `src/util/md5.ts` | 纯 u32 MD5（`md5Hex`，与 Rust PDK 同源移植） |
+| `src/util/base64.ts` | 标准 Base64 编码（`base64Encode`） |
+| `src/util/httpdate.ts` | HTTP `Date` 头 → Unix 秒（插件内时钟来源） |
 | `probe/pdk_probe.ts` | 端到端回归探针（http 请求 → `{"len":N}`） |
 
 ## 异步状态机
