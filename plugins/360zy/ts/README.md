@@ -3,7 +3,7 @@
 `grain_engine/pdk/rust/plugins/360zy` 的 AssemblyScript 移植，ABI v0.2，
 行为与 Rust 原版一致（无差异）。
 
-- package：`360zy.com.ts`（与 Rust 版 `360zy.com` 区分）
+- package：`360zy.com.ts`（沿用历史 package id，保持已安装用户的更新关系）
 - 类型：`bangumi`，author `hualiong`，version `v0.0.2`
 
 ## 构建

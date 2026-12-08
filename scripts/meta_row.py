@@ -15,7 +15,6 @@ site 规则：metadata 里显式 "site" 优先；否则取 webSite 的主机名�
 """
 import argparse
 import json
-import sys
 from urllib.parse import urlparse
 
 
@@ -65,7 +64,7 @@ def derive_site(meta):
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--wasm", required=True, help="源 wasm 路径（行首字段）")
-    ap.add_argument("--plugin", required=True, help="插件目录名，如 360zy")
+    ap.add_argument("--plugin", required=True, help="插件目录名，如 dushe3")
     ap.add_argument("--impl", required=True, help="实现语言，如 rust/ts")
     ap.add_argument("--json", help="直接提供元数据 JSON（TS 产物）")
     args = ap.parse_args()

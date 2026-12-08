@@ -13,7 +13,7 @@ set -euo pipefail
 : "${TAG:?TAG is required (e.g. v0.1.0)}"
 : "${PLUGIN_SIGNING_KEY:?PLUGIN_SIGNING_KEY is required (path to Ed25519 PKCS#8 PEM)}"
 
-for bin in cargo openssl sha256sum xxd node npx; do
+for bin in openssl sha256sum xxd node npx; do
     command -v "$bin" >/dev/null 2>&1 || {
         echo "error: required command not found: $bin" >&2
         if [ "$bin" = node ] || [ "$bin" = npx ]; then
@@ -26,8 +26,20 @@ done
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$ROOT"
 
-TARGET_DIR="${CARGO_TARGET_DIR:-$ROOT/target}/wasm32-unknown-unknown/release"
 DIST="$ROOT/dist"
+TARGET_DIR="${CARGO_TARGET_DIR:-$ROOT/target}/wasm32-unknown-unknown/release"
+
+# Rust 插件存在时才要求 cargo（纯 TS 场景可省略工具链）。
+HAS_RUST=0
+for d in "$ROOT"/plugins/*/rust; do
+    [ -d "$d" ] && HAS_RUST=1 && break
+done
+if [ "$HAS_RUST" -eq 1 ]; then
+    command -v cargo >/dev/null 2>&1 || {
+        echo "error: rust plugins found but cargo is not installed (rustup + wasm32-unknown-unknown)" >&2
+        exit 1
+    }
+fi
 
 # TS 插件构建依赖 pdk-as 的本地依赖（asc 0.28.20）。
 if [ ! -x "$ROOT/pdk-as/node_modules/.bin/asc" ]; then
@@ -52,8 +64,10 @@ fi
 export PYTHONUTF8=1
 export PYTHONIOENCODING=utf-8
 
-echo "==> cargo build --release --target wasm32-unknown-unknown"
-cargo build --release --target wasm32-unknown-unknown
+if [ "$HAS_RUST" -eq 1 ]; then
+    echo "==> cargo build --release --target wasm32-unknown-unknown"
+    cargo build --release --target wasm32-unknown-unknown
+fi
 
 echo "==> AssemblyScript plugins (pdk-as)"
 for dir in "$ROOT"/plugins/*/ts; do
@@ -70,11 +84,11 @@ echo "==> vdm8 watch state-machine probe"
 node "$ROOT/scripts/probe_vdm8_watch.mjs" \
     "$ROOT/plugins/vdm8/ts/build/plugin_vdm8_ts.wasm"
 
-# bili-wbi watch 探针：真实 wasm + 假宿主响应，锁定 nav → 签名 → playurl
-# 多阶段流程每次 step 最多一个 HTTP，防止 fuel 回归进入 Release。
-echo "==> bili-wbi watch state-machine probe"
-node "$ROOT/scripts/probe_bili_wbi_watch.mjs" \
-    "$ROOT/plugins/bili-wbi/ts/build/plugin_bili_wbi_ts.wasm"
+# dushe3 探针：每步最多一个 HTTP + 1 MiB 以上页面走窗口解析 + 850 挑战页
+# 给出明确错误。这三条任一回归都会让插件在真机上直接失败。
+echo "==> dushe3 state-machine probe"
+node "$ROOT/scripts/probe_dushe3.mjs" \
+    "$TARGET_DIR/plugin_dushe3.wasm"
 
 rm -rf "$DIST"
 mkdir -p "$DIST"

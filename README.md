@@ -17,36 +17,30 @@ https://github.com/HW-public/grain_plugins/releases/download/plugins-latest/mani
 
 ```
 grain_plugins/
-├── Cargo.toml                 # workspace：members 指向 plugins/*/rust
+├── Cargo.toml                 # Rust workspace（members 指向 plugins/*/rust）
 ├── .cargo/config.toml         # crates.io 镜像 + Windows 下 rust-lld 链接器
 ├── keys/public.hex            # 签名公钥（32 字节 hex，单行）
 ├── plugins/                   # 插件目录：一个插件一个目录，语言是实现子目录
-│   ├── 360zy/                 # 360资源（maccms API）
-│   │   ├── rust/              # Rust 实现（Cargo.toml + src/lib.rs）
-│   │   └── ts/                # TypeScript 实现（index.ts，产物 build/*.wasm）
-│   ├── bili-wbi/              # 哔哩哔哩 WBI
-│   │   ├── rust/
-│   │   └── ts/
-│   └── vdm8/ts/               # V动漫（TS）
+│   ├── 360zy/ts/              # 360资源（TS），入口 index.ts
+│   ├── dushe3/rust/           # 毒蛇电影（Rust），Cargo.toml + src/lib.rs
+│   └── vdm8/ts/               # V动漫（TS），入口 index.ts
 ├── pdk-as/                    # AssemblyScript PDK（build.sh + src/ + probe/ + selftest/）
-├── scripts/build_dist.sh      # 按语言构建 → 签名 → 生成 manifest.json
+├── scripts/build_dist.sh      # 构建 → 签名 → 生成 manifest.json
 ├── .github/workflows/update-plugins.yml # main 源码推送 → plugins-latest Release
 ├── .github/workflows/release.yml        # v* tag → 历史版本 Release
-├── dist/                      # 构建产物（不入库）
-└── target/                    # cargo 产物（不入库）
+├── target/                    # cargo 产物（不入库）
+└── dist/                      # 构建产物（不入库）
 ```
 
 Rust 插件通过相对路径引用 PDK：`../../../../grain_engine/pdk/rust/crates/pdk`。
 因此本地构建时，仓库必须与 `grain_engine` 位于同一父目录下（CI 中由 workflow 克隆到兄弟位置）。
 TS 插件不依赖 `grain_engine` 仓库，PDK 就在本仓库的 `pdk-as/`。
 
-同一站点存在多语言实现时，产物按语言区分（`plugin_360zy_rust.wasm` /
-`plugin_360zy_ts.wasm`），清单条目带 `site` 与 `impl` 字段：宿主按 `site`
-分组展示、按 `package` 安装或更新。
+清单条目带 `site` 与 `impl` 字段：宿主按 `site` 分组展示、按 `package` 安装或更新。
 
 ## TypeScript / AssemblyScript 插件
 
-除 Rust 插件外，仓库还内置一套面向 ABI v0.2 的 AssemblyScript PDK 与三个 TS 插件：
+仓库内置一套面向 ABI v0.2 的 AssemblyScript PDK 与两个 TS 插件：
 
 ```
 grain_plugins/
@@ -59,7 +53,6 @@ grain_plugins/
 │   └── README.md              # PDK 用法、模块表、ABI 约定
 └── plugins/
     ├── 360zy/ts/              # 360资源（TS），入口 index.ts
-    ├── bili-wbi/ts/           # 哔哩哔哩 WBI（TS），入口 index.ts
     └── vdm8/ts/               # V动漫（TS），入口 index.ts
 ```
 
@@ -69,22 +62,29 @@ grain_plugins/
 cd pdk-as && npm ci
 ```
 
-`scripts/build_dist.sh` 在 Rust 构建之后调用 `bash pdk-as/build.sh` 构建全部 TS 插件，
+`scripts/build_dist.sh` 调用 `bash pdk-as/build.sh` 构建全部 TS 插件，
 各插件产物统一走 sha256 + Ed25519 签名并写入同一份 `manifest.json`。
 
 | 实现 | package | name | version | wasm 文件 |
 | --- | --- | --- | --- | --- |
-| Rust | `360zy.com` | 360资源 | v0.0.2 | `plugin_360zy_rust.wasm` |
-| Rust | `bilibili.com.wbi` | 哔哩哔哩(WBI) | v0.1.0 | `plugin_bili_wbi_rust.wasm` |
+| Rust | `dushe3.app` | 毒蛇电影 | v0.2.0 | `plugin_dushe3_rust.wasm` |
 | TS | `360zy.com.ts` | 360资源 (TS) | v0.0.2 | `plugin_360zy_ts.wasm` |
-| TS | `bilibili.com.wbi.ts` | 哔哩哔哩(WBI·TS) | v0.1.0 | `plugin_bili_wbi_ts.wasm` |
 | TS | `vdm8.com` | V动漫 | v1.0.1 | `plugin_vdm8_ts.wasm` |
 
-TS 插件使用带 `.ts` 后缀的独立 package id，因此与同名 Rust 插件可并存安装、互不覆盖。
+`360zy.com.ts` 保留 `.ts` 后缀作为 package id，避免已安装该包的用户失去更新关系。
 
 TS 插件采用同步状态机模型：**没有 `async/await`**。宿主同步调用入口拿到 handle 后反复
 调用 `take_result`，插件 `Task.step()` 每次返回 `null`（宿主能力未完成）或结果字符串。
 完整用法、模块表与 ABI 约定见 [pdk-as/README.md](pdk-as/README.md)。
+
+## Rust 插件
+
+目前只有 `dushe3`（毒蛇电影）：站点页面最大 1.55 MB，超出 TS PDK 的 1 MiB
+接收缓冲，且带 cdndefend 工作量证明反爬。实现细节与 cookie 注入方式见
+[plugins/dushe3/README.md](plugins/dushe3/README.md)。
+
+Rust 插件按目录自动发现：元数据来自 `plugin_meta!` 写入的 wasm custom section
+`grain.metadata`（`scripts/meta_row.py` 直接解析，无需实例化）。
 
 ## manifest schema
 
@@ -96,11 +96,13 @@ TS 插件采用同步状态机模型：**没有 `async/await`**。宿主同步�
   "generatedAt": "2026-11-19T08:30:00Z",
   "plugins": [
     {
-      "package": "360zy.com",
-      "name": "360资源",
+      "package": "360zy.com.ts",
+      "name": "360资源 (TS)",
       "version": "v0.0.2",
-      "file": "plugin_360zy_rust.wasm",
-      "url": "https://github.com/HW-public/grain_plugins/releases/download/v0.1.0/plugin_360zy_rust.wasm",
+      "site": "360zy.com",
+      "impl": "ts",
+      "file": "plugin_360zy_ts.wasm",
+      "url": "https://github.com/HW-public/grain_plugins/releases/download/v0.1.0/plugin_360zy_ts.wasm",
       "sha256": "<64 位小写 hex>",
       "signature": "<128 位小写 hex>"
     }
@@ -112,9 +114,9 @@ TS 插件采用同步状态机模型：**没有 `async/await`**。宿主同步�
 | --- | --- |
 | `schema` | 清单格式版本，当前恒为 `1` |
 | `generatedAt` | 生成时间，UTC，`YYYY-MM-DDTHH:MM:SSZ` |
-| `package` | 插件包名，与源码 `plugin_meta!` 的 `package` 一致 |
+| `package` | 插件包名，与源码 `setMeta` 的 `package` 一致 |
 | `name` | 展示名 |
-| `version` | 插件版本，与 `plugin_meta!` 的 `version` 一致 |
+| `version` | 插件版本，与 `setMeta` 的 `version` 一致 |
 | `file` | wasm 文件名 |
 | `url` | Release 下载地址（`.../releases/download/<TAG>/<file>`） |
 | `sha256` | wasm 文件的 SHA-256，小写 hex |
@@ -134,7 +136,7 @@ TS 插件采用同步状态机模型：**没有 `async/await`**。宿主同步�
 例如：
 
 ```
-360zy.com|v0.0.2|4f2c...（wasm 的 sha256 小写 hex）
+360zy.com.ts|v0.0.2|4f2c...（wasm 的 sha256 小写 hex）
 ```
 
 宿主校验步骤：下载 wasm → 计算 sha256 → 比对清单 → 用公钥验证
@@ -156,27 +158,27 @@ afc918b1 eb5175ae 59ab3ae7 783e843a c7404316 b84dfad0 ad5c0b76 b95c26cb
 
 构建脚本按目录自动发现插件，**不需要修改任何脚本**：
 
-1. 新建 `plugins/<slug>/rust/`（复制现有 Rust 插件）和/或 `plugins/<slug>/ts/`；
-   元数据以源码为唯一事实来源：
-   - Rust：`plugin_meta!`（`package` / `name` / `version` / `webSite`）
-   - TS：`setMeta` 的 JSON 串（同上）
+1. 新建 `plugins/<slug>/ts/`（复制现有插件结构，入口 `index.ts`）；
+   元数据以 `setMeta` 的 JSON 串为唯一事实来源
+   （`package` / `name` / `version` / `webSite`）。
    `site` 默认取 `webSite` 主机名（去掉 `www.`），也可在元数据里加
    `"site": "example.com"` 显式指定。
-2. Rust 需把 `"plugins/<slug>/rust"` 加入根 `Cargo.toml` 的 `members`；
-   TS 无需登记。
-3. `package` 必须全局唯一（构建会拒绝重复）；同一站点多语言实现用不同
-   `package`（如 `x.com` / `x.com.ts`），并用相同 `site` 归组。
+2. Rust 插件另建 `plugins/<slug>/rust/`（`Cargo.toml` + `src/lib.rs`），
+   并把 `"plugins/<slug>/rust"` 加入根 `Cargo.toml` 的 `members`；
+   元数据来自 `plugin_meta!`。Rust 只在页面超过 1 MiB 或需要自建 HTTP
+   通道时才用（见 `plugins/dushe3`）。
+3. `package` 必须全局唯一（构建会拒绝重复）。
 4. 本地跑一次 `scripts/build_dist.sh` 确认产物与签名正常；
    产物文件名自动为 `plugin_<slug>_<impl>.wasm`。
 5. 推送 `main` 即更新 `plugins-latest`；需要留历史快照时再按发布流程打 `v*` tag。
 
 ## 本地构建
 
-前置：Rust stable + `wasm32-unknown-unknown` 目标、OpenSSL 3.x（带 Ed25519）、
-`sha256sum`、`xxd`、Python 3、Node.js 20+。
+前置：OpenSSL 3.x（带 Ed25519）、`sha256sum`、`xxd`、Python 3、Node.js 20+；
+有 Rust 插件时另需 Rust stable + `wasm32-unknown-unknown`。
 
 ```bash
-rustup target add wasm32-unknown-unknown
+rustup target add wasm32-unknown-unknown   # 仅 Rust 插件需要
 cd pdk-as && npm ci && cd ..
 
 PLUGIN_SIGNING_KEY=C:/Users/WH/.grain/plugin-signing.pem \
@@ -184,25 +186,18 @@ TAG=v0.1.0-local \
 bash scripts/build_dist.sh
 ```
 
-产物写入 `dist/`：Rust 2 + TS 3（360zy / bili-wbi / vdm8）共五个 wasm、`manifest.json`、`public.hex`。
-`dist/` 每次构建前清空。打包前会运行 `scripts/probe_vdm8_watch.mjs` 与
-`scripts/probe_bili_wbi_watch.mjs`，用真实 wasm 和假宿主响应回归多请求状态机：
+产物写入 `dist/`：Rust 1 + TS 2（dushe3 / 360zy / vdm8）共三个 wasm、
+`manifest.json`、`public.hex`。`dist/` 每次构建前清空。
+打包前会运行两个探针，失败即阻断发布：
 
-- V 动漫 `watch`：逐条尝试 sid 1..8，每次 `step()` 最多发起一个 HTTP，
-  全部失败进入错误终态，命中直链后立即停止；
-- 哔哩哔哩 `watch`：nav → WBI 签名 → playurl 三阶段，每次 `step()` 最多一个 HTTP，
-  覆盖成功、源站风控（`-412`）、nav 缺 `Date` 头与非法输入四种终态。
-
-任一探针失败都会阻断发布。
+- `scripts/probe_vdm8_watch.mjs`：V 动漫多线路 `watch`，每次 `step()` 最多一个 HTTP；
+- `scripts/probe_dushe3.mjs`：毒蛇电影每步最多一个 HTTP、1 MiB 以上页面走窗口解析、
+  850 挑战页给出明确错误。
 
 `scripts/build_dist.sh` 会自动探测 `python3` / `python` / `py`
 （Windows Git Bash 下 `python3` 可能是应用商店占位符，脚本会实际执行一次确认）。
 脚本同时检查 `node` / `npx` 与 `pdk-as/node_modules/.bin/asc`，任一缺失都会明确报错并提示
 `cd pdk-as && npm ci`。
-
-`.cargo/config.toml` 中的 `[target.x86_64-pc-windows-msvc]` 段用于本机无 MSVC
-Build Tools 时链接宿主侧 proc-macro；在其他机器上若 rust-lld 路径不同，需自行调整。
-CI 跑在 Linux 上，该段不生效。
 
 ## 发布流程
 
@@ -217,10 +212,10 @@ git push origin main
 `.github/workflows/update-plugins.yml` 在 `plugins/`、`pdk-as/`、`scripts/`
 或该工作流自身变化时执行：
 
-1. 检出本仓库，并把 `grain_engine` 克隆到 workspace 上一级（供 Rust PDK 路径依赖使用）；
-2. 安装 Node.js 20、执行 `cd pdk-as && npm ci`，安装 stable Rust 与 wasm32 目标；
+1. 检出本仓库；
+2. 安装 Node.js 20 并执行 `cd pdk-as && npm ci`；
 3. 从 secret 写出签名私钥到 runner 临时文件；
-4. 执行 `scripts/build_dist.sh`，自动发现并构建全部插件（当前 Rust 2 + TS 3）；
+4. 执行 `scripts/build_dist.sh`，自动发现并构建全部 TS 插件（当前 2 个）；
 5. 将 `dist/*.wasm`、`manifest.json`、`public.hex` 覆盖发布到固定 tag
    `plugins-latest` 的 Release。
 
@@ -263,7 +258,7 @@ manifest 中的插件下载 URL 指向对应 tag。
 
 `grain_plugins` is the plugin distribution repository for the grain engine. Plugin sources
 live under `plugins/`, with Rust and TypeScript/AssemblyScript implementations built by the
-same pipeline. All five current artifacts (two Rust and three TS) are compiled to wasm,
+same pipeline. All three current artifacts (one Rust, two TS) are compiled to wasm,
 hashed with SHA-256, signed with Ed25519 over the UTF-8 message
 `{package}|{version}|{sha256}`, and published as GitHub Release assets alongside a
 `manifest.json` (schema 1). Hosts fetch

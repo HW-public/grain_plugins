@@ -18,8 +18,8 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v4
 
-      # 插件通过 ../../../grain_engine/... 引用 PDK，放到 workspace 上一级即可命中。
-      - name: Checkout grain_engine (PDK sources)
+      # Rust 插件通过 ../../../../grain_engine/pdk/rust/crates/pdk 引用 PDK。
+      - name: Checkout grain_engine (Rust PDK sources)
         run: git clone --depth 1 https://github.com/HW-public/grain_engine.git ../grain_engine
 
       - name: Install Node.js
