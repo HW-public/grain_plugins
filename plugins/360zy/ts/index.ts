@@ -19,8 +19,23 @@ import { httpDateToUnix } from "../../../pdk-as/src/util/httpdate";
 // free_result）带进 wasm。
 export * from "../../../pdk-as/src/index";
 
+// ABI v1：宿主对 abiVersion >= 1 的插件 fail-closed，permissions.net 必须
+// 覆盖每一个实际请求的 host（scheme+host+port 三元组，端口显式写出）。
+// capabilities 需覆盖模块实际 import 的 grain 能力（PDK 的 export * 让
+// http/log/xpath/crypto 六个 import 全部保留在产物里）。
 setMeta(
-  '{"name":"360资源 (TS)","version":"v0.0.2","type":"bangumi","package":"360zy.com.ts","author":"hualiong","lang":"zh-cn","webSite":"https://360zy.com","nsfw":false}',
+  '{"name":"360资源 (TS)","version":"v0.0.2","type":"bangumi","package":"360zy.com.ts","author":"hualiong","lang":"zh-cn","webSite":"https://360zy.com","nsfw":false,' +
+    '"abiVersion":1,' +
+    '"capabilities":["http","log","xpath","crypto"],' +
+    '"permissions":{"net":[' +
+    '"https://360zy.com:443",' +
+    '"https://360zy.net:443",' +
+    '"https://360zy.top:443",' +
+    '"https://360zy.tv:443",' +
+    '"https://360zy1.com:443",' +
+    '"https://360zy2.com:443",' +
+    '"https://360zy3.com:443"' +
+    '],"log":true,"crypto":["md5","base64"]}}',
 );
 
 /// JS 基线版用自定义头做多域名并发竞速，WASM 宿主里没有对应物，这里串行故障转移。

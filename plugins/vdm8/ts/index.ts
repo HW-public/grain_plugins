@@ -25,8 +25,15 @@ import { urlencode } from "../../../pdk-as/src/util/urlencode";
 // free_result）与自定义 abort 带进 wasm。
 export * from "../../../pdk-as/src/index";
 
+// ABI v1：宿主对 abiVersion >= 1 的插件 fail-closed。插件只请求 BASE
+// （https://www.vdm8.com，默认 443）；播放直链由宿主播放器拉取，不经过
+// 插件 HTTP 能力。capabilities 覆盖 PDK 产物里实际保留的 grain import。
 setMeta(
-  '{"name":"V动漫","version":"v1.0.1","type":"bangumi","package":"vdm8.com","author":"grain-engine","lang":"zh-cn","webSite":"https://www.vdm8.com","nsfw":false}',
+  '{"name":"V动漫","version":"v1.0.1","type":"bangumi","package":"vdm8.com","author":"grain-engine","lang":"zh-cn","webSite":"https://www.vdm8.com","nsfw":false,' +
+    '"abiVersion":1,' +
+    '"capabilities":["http","log","xpath","crypto"],' +
+    '"permissions":{"net":["https://www.vdm8.com:443"],' +
+    '"log":true,"crypto":["md5","base64"]}}',
 );
 
 const BASE: string = "https://www.vdm8.com";
