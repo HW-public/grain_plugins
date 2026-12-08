@@ -67,7 +67,7 @@ cd pdk-as && npm ci
 
 | 实现 | package | name | version | wasm 文件 |
 | --- | --- | --- | --- | --- |
-| Rust | `dushe3.app` | 毒蛇电影 | v0.2.0 | `plugin_dushe3_rust.wasm` |
+| Rust | `dushe3.app` | 毒蛇电影 | v0.3.0 | `plugin_dushe3_rust.wasm` |
 | TS | `360zy.com.ts` | 360资源 (TS) | v0.0.2 | `plugin_360zy_ts.wasm` |
 | TS | `vdm8.com` | V动漫 | v1.0.1 | `plugin_vdm8_ts.wasm` |
 

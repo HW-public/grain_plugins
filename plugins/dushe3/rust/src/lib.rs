@@ -1,4 +1,4 @@
-//! 毒蛇电影（dushe 系列，当前 dushe3.app）插件 —— 网页抓取实现。
+//! 毒蛇电影（dushe 系列；9 个互为镜像的域名，见 [MIRRORS]）插件 —— 网页抓取实现。
 //!
 //! ## 站点特征（2026-12 实测）
 //!
@@ -35,7 +35,7 @@ use serde_json::{json, Value};
 plugin_meta! {
     abiVersion: 1,
     "name": "毒蛇电影",
-    "version": "v0.2.0",
+    "version": "v0.3.0",
     "type": "movie",
     "package": "dushe3.app",
     "author": "grain-engine",
@@ -46,17 +46,132 @@ plugin_meta! {
     // grain_event_wait 是异步桥本体，不属于任何能力。
     capabilities: ["http", "log"],
     permissions: {
-        // 插件只请求 BASE 一个主机（latest/search/detail/watch 与 sid 变体
-        // 全部拼在 BASE 上）。封面/直链由站点页面给出，只作结果返回、不再
-        // 由插件发起请求，因此无需声明。
-        net: ["https://www.dushe3.app:443"],
+        // 站点有 dushe1..5.app 五个镜像（内容与挑战串完全一致，cookie 跨域
+        // 通用，2026-12 实测）。所有请求都拼在镜像域上；封面/直链由页面给出，
+        // 只作结果返回、不再由插件发起请求，因此无需声明。
+        net: [
+            "https://www.dushe1.app:443",
+            "https://www.dushe2.app:443",
+            "https://www.dushe3.app:443",
+            "https://www.dushe4.app:443",
+            "https://www.dushe5.app:443",
+            "https://www.dushe6.app:443",
+            "https://www.dushe8.app:443",
+            "https://www.dushe9.app:443",
+            "https://www.dushe3.com:443",
+        ],
         log: true,
     },
 }
 
-/// 站点主域名。dushe 系列有多个镜像（dushe1..5.app），挑战 cookie 各域
-/// 独立，因此不做自动故障转移 —— 换域名时改这里并发版。
-const BASE: &str = "https://www.dushe3.app";
+/// 站点镜像列表，按优先级排列。五个域名是同一套站点（页面字节一致、
+/// 挑战串一致、cookie 跨域通用），任一可用即可；站点换域名时加到末尾
+/// 或调整顺序即可，两侧 `permissions.net` 要同步。
+const MIRRORS: [&str; 9] = [
+    "https://www.dushe3.app",
+    "https://www.dushe2.app",
+    "https://www.dushe5.app",
+    "https://www.dushe6.app",
+    "https://www.dushe8.app",
+    "https://www.dushe9.app",
+    "https://www.dushe1.app",
+    "https://www.dushe4.app",
+    "https://www.dushe3.com",
+];
+
+/// 从一个已知镜像地址里取出 path 部分；不是本站域名时返回 None。
+fn mirror_prefix(url: &str) -> Option<&str> {
+    MIRRORS.iter().find_map(|m| url.strip_prefix(*m))
+}
+
+/// 把任意形态的站内地址归一成 path（用于换镜像重建 URL）。
+fn path_of(url: &str) -> Option<String> {
+    let u = url.trim();
+    if let Some(rest) = mirror_prefix(u) {
+        return Some(rest.to_string());
+    }
+    if u.starts_with('/') {
+        return Some(u.to_string());
+    }
+    // 完整 URL：取 scheme://host 之后的部分。
+    let after_scheme = u.split_once("://").map(|(_, r)| r).unwrap_or(u);
+    let path = match after_scheme.find('/') {
+        Some(i) => &after_scheme[i..],
+        None => "/",
+    };
+    Some(path.to_string())
+}
+
+thread_local! {
+    /// 最近一次成功的镜像下标。健康域优先，避免每次调用都撞已失效的域名。
+    static MIRROR: ::std::cell::Cell<usize> = const { ::std::cell::Cell::new(0) };
+}
+
+/// 当前使用的镜像基址。
+fn base() -> &'static str {
+    MIRRORS[MIRROR.with(|m| m.get())]
+}
+
+/// 预热：无 cookie 时先解一次挑战，让首次业务请求不必额外多一轮。
+///
+/// **best-effort，不阻断**：它在 [with_mirror] 之外执行，此刻还不知道哪个
+/// 镜像可用；传输失败就跳过——随后业务请求在 with_mirror 内遇到 850 时
+/// 仍会自动求解（挑战串全站一致、cookie 跨域通用）。
+async fn warm_cookie() {
+    if !COOKIE.with(|c| c.borrow().is_empty()) {
+        return;
+    }
+    let url = format!("{}/", base());
+    if let Ok(resp) = grain_pdk::http("GET", &url, &cookie_header(), "").await {
+        if resp.status == 850 {
+            solve_challenge(&resp.body);
+        }
+    }
+}
+
+/// 依次尝试各镜像构建 URL 并执行 `op`；传输层失败或 HTTP 5xx 时换下一个。
+///
+/// 成功时记住该镜像下标，后续调用直接命中。
+async fn with_mirror<T, F, Fut>(what: &str, op: F) -> Result<T>
+where
+    F: Fn(&'static str) -> Fut,
+    Fut: std::future::Future<Output = Result<T>>,
+{
+    let start = MIRROR.with(|m| m.get());
+    let mut last: Option<Error> = None;
+    for k in 0..MIRRORS.len() {
+        let idx = (start + k) % MIRRORS.len();
+        let b = MIRRORS[idx];
+        match op(b).await {
+            Ok(v) => {
+                MIRROR.with(|m| m.set(idx));
+                return Ok(v);
+            }
+            Err(e) if is_mirror_failure(&e) => {
+                grain_pdk::log(
+                    grain_pdk::LogLevel::Info,
+                    &format!(
+                        "[dushe3] {} 在 {} 失败，尝试下一个镜像: {}",
+                        what, b, e.message
+                    ),
+                );
+                last = Some(e);
+            }
+            Err(e) => return Err(e),
+        }
+    }
+    Err(last.unwrap_or_else(|| Error::with_code("http", format!("{}: 所有镜像均不可用", what))))
+}
+
+/// 只有传输失败（`http` 且无响应）与 5xx 视为镜像故障；4xx/业务错误不换域名。
+fn is_mirror_failure(e: &Error) -> bool {
+    if e.code != "http" {
+        return false;
+    }
+    // translate_host_err 把传输失败压成 "xxx: <message>"，无状态码；
+    // 带状态码的 4xx 是站点语义（如 404），不该换镜像。
+    !e.message.contains("HTTP 4")
+}
 
 const UA: &str = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 \
 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36";
@@ -102,7 +217,7 @@ fn cookie_header() -> String {
             format!(
                 "{{\"User-Agent\":{},\"Referer\":{},\"Cookie\":{}}}",
                 serde_json::to_string(UA).unwrap(),
-                serde_json::to_string(&format!("{}/", BASE)).unwrap(),
+                serde_json::to_string(&format!("{}/", base())).unwrap(),
                 serde_json::to_string(v.as_str()).unwrap()
             )
         }
@@ -113,11 +228,12 @@ fn plain_headers() -> String {
     format!(
         "{{\"User-Agent\":{},\"Referer\":{}}}",
         serde_json::to_string(UA).unwrap(),
-        serde_json::to_string(&format!("{}/", BASE)).unwrap()
+        serde_json::to_string(&format!("{}/", base())).unwrap()
     )
 }
 
-fn absolute(u: &str) -> String {
+/// 以指定镜像为基准拼接站内相对地址。
+fn absolute_in(u: &str, b: &str) -> String {
     let u = u.trim();
     if u.is_empty() {
         return String::new();
@@ -130,9 +246,9 @@ fn absolute(u: &str) -> String {
         return format!("https://{}", rest);
     }
     if u.starts_with('/') {
-        return format!("{}{}", BASE, u);
+        return format!("{}{}", b, u);
     }
-    format!("{}/{}", BASE, u)
+    format!("{}/{}", b, u)
 }
 
 fn ensure_http_ok(resp: &HttpResponse, what: &str) -> Result<()> {
@@ -169,17 +285,23 @@ async fn fetch(url: &str, what: &str) -> Result<String> {
         ensure_http_ok(&resp, what)?;
         return Ok(resp.body);
     }
-    if !solve_challenge(&resp.body) {
-        return Err(Error::with_code(
-            "plugin",
-            format!("{} 的 cdndefend 挑战无法自动求解（算法可能已变更）", what),
-        ));
-    }
+    solve_or_else(&resp.body, what)?;
     let retry = grain_pdk::http("GET", url, &cookie_header(), "")
         .await
         .map_err(|e| translate_host_err(e, what))?;
     ensure_http_ok(&retry, what)?;
     Ok(retry.body)
+}
+
+fn solve_or_else(page: &str, what: &str) -> Result<()> {
+    if solve_challenge(page) {
+        Ok(())
+    } else {
+        Err(Error::with_code(
+            "plugin",
+            format!("{} 的 cdndefend 挑战无法自动求解（算法可能已变更）", what),
+        ))
+    }
 }
 
 /// 大页面专用：走原始 import，只反转义正文里含 `marker` 的窗口。
@@ -200,12 +322,7 @@ async fn fetch_around(url: &str, what: &str, marker: &str) -> Result<String> {
     if status == 850 {
         // 挑战页正文未经反转义也含明文 40-hex 挑战串（在 JS 数组字面量里），
         // 直接解；解出后带新 cookie 重试一次。
-        if !solve_challenge(body_raw) {
-            return Err(Error::with_code(
-                "plugin",
-                format!("{} 的 cdndefend 挑战无法自动求解（算法可能已变更）", what),
-            ));
-        }
+        solve_or_else(body_raw, what)?;
         let retry_raw = rawhttp::get_raw(url, &cookie_header()).await?;
         let (status, body_raw) = raw_body(&retry_raw).map_err(|e| translate_host_err(e, what))?;
         if !(200..400).contains(&status) {
@@ -498,7 +615,7 @@ fn text_after_tag(seg: &str) -> &str {
     }
 }
 
-fn parse_items(html: &str) -> Vec<Value> {
+fn parse_items(html: &str, b: &str) -> Vec<Value> {
     let mut out = Vec::new();
     // module-item 是兄弟节点，按起始位置切成 [start, next_start) 的块；
     // 用「起止同一个串」的 blocks() 会丢掉最后一截（没有后继起始标记）。
@@ -542,8 +659,8 @@ fn parse_items(html: &str) -> Vec<Value> {
             .unwrap_or_default();
         out.push(json!({
             "title": title,
-            "url": absolute(&href),
-            "cover": absolute(&cover),
+            "url": absolute_in(&href, b),
+            "cover": absolute_in(&cover, b),
             "update": update,
         }));
     }
@@ -554,7 +671,7 @@ fn parse_items(html: &str) -> Vec<Value> {
 // 搜索解析：`a.search-result-item` 块
 // ---------------------------------------------------------------------------
 
-fn parse_search(html: &str) -> Vec<Value> {
+fn parse_search(html: &str, b: &str) -> Vec<Value> {
     let mut out = Vec::new();
     let hay = html.as_bytes();
     let mut pos = 0;
@@ -579,8 +696,8 @@ fn parse_search(html: &str) -> Vec<Value> {
         }
         out.push(json!({
             "title": title,
-            "url": absolute(&href),
-            "cover": absolute(&cover_of(block)),
+            "url": absolute_in(&href, b),
+            "cover": absolute_in(&cover_of(block), b),
             "update": "",
         }));
     }
@@ -618,7 +735,7 @@ fn detail_desc(html: &str) -> String {
 
 /// 剧集：按 `div.episode-list` 分线，只取第一个（默认展示线）的全部
 /// `a.episode-item`，避免多线路重复。
-fn detail_episodes(html: &str) -> Vec<Value> {
+fn detail_episodes(html: &str, b: &str) -> Vec<Value> {
     let Some(lists) = first_block(html, "<div class=\"episode-list\"", "</div>") else {
         return Vec::new();
     };
@@ -630,7 +747,7 @@ fn detail_episodes(html: &str) -> Vec<Value> {
         if !href.contains("/play/") {
             continue;
         }
-        let url = absolute(href);
+        let url = absolute_in(href, b);
         if seen.contains(&url) {
             continue;
         }
@@ -648,13 +765,13 @@ fn detail_episodes(html: &str) -> Vec<Value> {
     out
 }
 
-fn map_detail(html: &str, id: &str) -> Value {
+fn map_detail(html: &str, id: &str, b: &str) -> Value {
     let title = detail_title(html);
     json!({
         "title": if title.is_empty() { format!("dushe {}", id) } else { title },
-        "cover": absolute(&cover_of(html)),
+        "cover": absolute_in(&cover_of(html), b),
         "description": detail_desc(html),
-        "episodes": detail_episodes(html),
+        "episodes": detail_episodes(html, b),
     })
 }
 
@@ -687,13 +804,12 @@ fn is_media_url(u: &str) -> bool {
 }
 
 /// 播放页里除当前集之外的其它线路（同一集 nid 的 sid 变体）：
-/// 依次切换 sid 1..=40 找一个能给出 m3u8 直链的线路。
-fn sid_variants(url: &str) -> Vec<String> {
+/// 依次切换 sid 1..=40 找一个能给出 m3u8 直链的线路。入参是站内 path。
+fn sid_variants(path: &str) -> Vec<String> {
+    // 兼容旧调用方传入完整 URL。
     // /play/<id>-<sid>-<nid>.html
-    let Some(caps) = url.strip_prefix(BASE) else {
-        return Vec::new();
-    };
-    let Some(rest) = caps.strip_prefix("/play/") else {
+    let path = path_of(path).unwrap_or_else(|| path.to_string());
+    let Some(rest) = path.strip_prefix("/play/") else {
         return Vec::new();
     };
     let parts: Vec<&str> = rest.trim_end_matches(".html").split('-').collect();
@@ -707,7 +823,7 @@ fn sid_variants(url: &str) -> Vec<String> {
         if sid == cur {
             continue;
         }
-        out.push(format!("{}/play/{}-{}-{}.html", BASE, id, sid, nid));
+        out.push(format!("/play/{}-{}-{}.html", id, sid, nid));
     }
     out
 }
@@ -717,14 +833,18 @@ fn sid_variants(url: &str) -> Vec<String> {
 // ---------------------------------------------------------------------------
 
 async fn do_latest(page: u32) -> Result<Value> {
-    let url = if page <= 1 {
-        format!("{}/label/new.html", BASE)
-    } else {
-        // 列表页分页用 maccms 风格的 /show/1-----<page>.html
-        format!("{}/show/1-----{}.html", BASE, page)
-    };
-    let html = fetch(&url, "latest").await?;
-    Ok(Value::Array(parse_items(&html)))
+    warm_cookie().await;
+    with_mirror("latest", |b| async move {
+        let path = if page <= 1 {
+            "/label/new.html".to_string()
+        } else {
+            // 列表页分页用 maccms 风格的 /show/1-----<page>.html
+            format!("/show/1-----{}.html", page)
+        };
+        let html = fetch(&format!("{}{}", b, path), "latest").await?;
+        Ok(Value::Array(parse_items(&html, b)))
+    })
+    .await
 }
 
 async fn do_search(kw: &str) -> Result<Value> {
@@ -733,29 +853,33 @@ async fn do_search(kw: &str) -> Result<Value> {
         return do_latest(1).await;
     }
     // 搜索页不校验挑战 cookie，但必须带页面签发的 t 参数：先取一次搜索页
-    // 读隐藏域 t，再带 t 正式搜索（两次 HTTP）。
-    let probe = format!("{}/search?k={}", BASE, grain_pdk::urlencode(kw));
-    let resp = grain_pdk::http("GET", &probe, &plain_headers(), "")
-        .await
-        .map_err(|e| translate_host_err(e, "search"))?;
-    ensure_http_ok(&resp, "search")?;
-    let token = "name=\"t\" value=\"";
-    let Some(i) = resp.body.find(token) else {
-        return Err(Error::msg("search page missing t token"));
-    };
-    let start = i + token.len();
-    let Some(end) = resp.body[start..].find('"') else {
-        return Err(Error::msg("search page t token malformed"));
-    };
-    let t = resp.body[start..start + end].to_string();
-    let url = format!(
-        "{}/search?t={}&k={}",
-        BASE,
-        grain_pdk::urlencode(&t),
-        grain_pdk::urlencode(kw)
-    );
-    let html = fetch(&url, "search").await?;
-    Ok(Value::Array(parse_search(&html)))
+    // 读隐藏域 t，再带 t 正式搜索（两次 HTTP）。两次必须落在同一镜像，
+    // 因此整体放进一个 with_mirror 闭包里。
+    with_mirror("search", |b| async move {
+        let probe = format!("{}/search?k={}", b, grain_pdk::urlencode(kw));
+        let resp = grain_pdk::http("GET", &probe, &plain_headers(), "")
+            .await
+            .map_err(|e| translate_host_err(e, "search"))?;
+        ensure_http_ok(&resp, "search")?;
+        let token = "name=\"t\" value=\"";
+        let Some(i) = resp.body.find(token) else {
+            return Err(Error::msg("search page missing t token"));
+        };
+        let start = i + token.len();
+        let Some(end) = resp.body[start..].find('"') else {
+            return Err(Error::msg("search page t token malformed"));
+        };
+        let t = resp.body[start..start + end].to_string();
+        let url = format!(
+            "{}/search?t={}&k={}",
+            b,
+            grain_pdk::urlencode(&t),
+            grain_pdk::urlencode(kw)
+        );
+        let html = fetch(&url, "search").await?;
+        Ok(Value::Array(parse_search(&html, b)))
+    })
+    .await
 }
 
 async fn do_detail(url: &str) -> Result<Value> {
@@ -763,54 +887,71 @@ async fn do_detail(url: &str) -> Result<Value> {
     if id.is_empty() {
         return Err(Error::msg("detail url must contain /detail/<id>.html"));
     }
-    let target = format!("{}/detail/{}.html", BASE, id);
+    warm_cookie().await;
     // 详情所需数据（标题/简介/剧集）在页面前段；窗口查找关键字 `episode-list`。
-    let html = fetch_around(&target, "detail", "episode-list").await?;
-    Ok(map_detail(&html, &id))
+    with_mirror("detail", |b| {
+        let id = id.clone();
+        async move {
+            let target = format!("{}/detail/{}.html", b, id);
+            let html = fetch_around(&target, "detail", "episode-list").await?;
+            Ok(map_detail(&html, &id, b))
+        }
+    })
+    .await
 }
 
 async fn do_watch(url: &str) -> Result<Value> {
-    let target = absolute(url);
-    if !target.contains("/play/") {
+    let path = path_of(url)
+        .ok_or_else(|| Error::msg("watch url must be a /play/<id>-<sid>-<nid>.html page"))?;
+    if !path.contains("/play/") {
         return Err(Error::msg(
             "watch url must be a /play/<id>-<sid>-<nid>.html page",
         ));
     }
+    // 入参可能来自旧镜像或旧域名，统一按 path 重建在当前镜像上。
+    let variants = sid_variants(&path);
+    with_mirror("watch", |b| {
+        let path = path.clone();
+        let variants = variants.clone();
+        async move {
+            let target = format!("{}{}", b, path);
+            // 当前页优先。每次 step 只发一个 HTTP，避免烧穿 fuel。
+            // 直链在页面尾部 99% 处，窗口关键字用 `playSource`。
+            let html = fetch_around(&target, "watch", "const playSource").await?;
+            let direct = play_source(&html);
+            if is_media_url(&direct) {
+                return Ok(result(&direct));
+            }
 
-    // 当前页优先。每次 step 只发一个 HTTP，避免烧穿 fuel。
-    // 直链在页面尾部 99% 处，窗口关键字用 `playSource`。
-    let html = fetch_around(&target, "watch", "const playSource").await?;
-    let direct = play_source(&html);
-    if is_media_url(&direct) {
-        return Ok(result(&direct));
-    }
+            // 当前线路不是直链（分享页/预告片），依次尝试同集的其它 sid。
+            for cand in variants {
+                let src = match fetch(&format!("{}{}", b, cand), "watch").await {
+                    Ok(page) => play_source(&page),
+                    Err(_) => continue,
+                };
+                if is_media_url(&src) {
+                    grain_pdk::log(
+                        grain_pdk::LogLevel::Info,
+                        &format!("[dushe3] fallback line ok: {}", cand),
+                    );
+                    return Ok(result(&src));
+                }
+            }
 
-    // 当前线路不是直链（分享页/预告片），依次尝试同集的其它 sid。
-    for cand in sid_variants(&target) {
-        let Ok(page) = fetch(&cand, "watch").await else {
-            continue;
-        };
-        let src = play_source(&page);
-        if is_media_url(&src) {
-            grain_pdk::log(
-                grain_pdk::LogLevel::Info,
-                &format!("[dushe3] fallback line ok: {}", cand),
-            );
-            return Ok(result(&src));
+            Err(Error::msg(format!(
+                "no playable m3u8/mp4 source for {}",
+                target
+            )))
         }
-    }
-
-    Err(Error::msg(format!(
-        "no playable m3u8/mp4 source for {}",
-        target
-    )))
+    })
+    .await
 }
 
 fn result(src: &str) -> Value {
     json!({
         "url": src,
         "headers": {
-            "Referer": format!("{}/", BASE),
+            "Referer": format!("{}/", base()),
             "User-Agent": UA,
         },
     })
@@ -871,14 +1012,14 @@ pub extern "C" fn set_cookie(ptr: i32) -> i32 {
 #[no_mangle]
 pub extern "C" fn __bench_items(html_ptr: i32) -> i32 {
     let html = unsafe { grain_pdk::take_abi_string(html_ptr) };
-    parse_items(&html).len() as i32
+    parse_items(&html, base()).len() as i32
 }
 
 #[cfg(feature = "bench")]
 #[no_mangle]
 pub extern "C" fn __bench_detail(html_ptr: i32) -> i32 {
     let html = unsafe { grain_pdk::take_abi_string(html_ptr) };
-    map_detail(&html, "0").to_string().len() as i32
+    map_detail(&html, "0", base()).to_string().len() as i32
 }
 
 #[cfg(feature = "bench")]
@@ -892,7 +1033,7 @@ pub extern "C" fn __bench_watch(html_ptr: i32) -> i32 {
 #[no_mangle]
 pub extern "C" fn __bench_search(html_ptr: i32) -> i32 {
     let html = unsafe { grain_pdk::take_abi_string(html_ptr) };
-    parse_search(&html).len() as i32
+    parse_search(&html, base()).len() as i32
 }
 
 /// 从宿主信封 `{"status":200,"headers":{...},"body":"..."}` 里取出 body
@@ -1147,11 +1288,17 @@ mod tests {
     #[test]
     fn absolute_joins() {
         assert_eq!(
-            absolute("/detail/1.html"),
-            format!("{}/detail/1.html", BASE)
+            absolute_in("/detail/1.html", "https://www.dushe3.app"),
+            format!("{}/detail/1.html", base())
         );
-        assert_eq!(absolute("//cdn.x/a.jpg"), "https://cdn.x/a.jpg");
-        assert_eq!(absolute("https://a/b"), "https://a/b");
+        assert_eq!(
+            absolute_in("//cdn.x/a.jpg", "https://www.dushe3.app"),
+            "https://cdn.x/a.jpg"
+        );
+        assert_eq!(
+            absolute_in("https://a/b", "https://www.dushe3.app"),
+            "https://a/b"
+        );
     }
 
     #[test]
@@ -1166,7 +1313,7 @@ mod tests {
               <div class="v-item-footer"><div class="v-item-title" style="display: none">广告</div>
                 <div class="v-item-title">魔兽</div></div>
             </a></div><div class="module-item">"#;
-        let items = parse_items(html);
+        let items = parse_items(html, "https://www.dushe3.app");
         assert_eq!(items.len(), 1);
         assert_eq!(items[0]["title"], "魔兽");
         assert_eq!(items[0]["update"], "更新HD");
@@ -1188,7 +1335,7 @@ mod tests {
         <div class="episode-list" style="display: none;">
           <a href="/play/337538-43-2591986.html" class="episode-item"><span>HD</span></a>
         </div>"#;
-        let d = map_detail(html, "337538");
+        let d = map_detail(html, "337538", "https://www.dushe3.app");
         assert_eq!(d["title"], "泥面人");
         assert_eq!(d["description"], "简介正文");
         let eps = d["episodes"].as_array().unwrap();
@@ -1216,6 +1363,34 @@ mod tests {
         let v = sid_variants("https://www.dushe3.app/play/23545-41-681619.html");
         assert!(!v.iter().any(|u| u.contains("-41-")));
         assert!(v.iter().any(|u| u.ends_with("/play/23545-1-681619.html")));
+        // 返回 path，换镜像时直接拼当前 base。
+        assert!(v.iter().all(|u| u.starts_with("/play/")));
+    }
+
+    #[test]
+    fn sid_variants_accept_any_mirror_or_path() {
+        for input in [
+            "https://www.dushe1.app/play/9-2-3.html",
+            "https://www.dushe5.app/play/9-2-3.html",
+            "/play/9-2-3.html",
+        ] {
+            let v = sid_variants(input);
+            assert!(v.iter().any(|u| u == "/play/9-1-3.html"), "input={input}");
+        }
+    }
+
+    #[test]
+    fn path_of_normalizes() {
+        assert_eq!(
+            path_of("https://www.dushe4.app/detail/1.html").unwrap(),
+            "/detail/1.html"
+        );
+        assert_eq!(path_of("/play/1-2-3.html").unwrap(), "/play/1-2-3.html");
+        // 未知域名：仍按 scheme 之后的部分取 path。
+        assert_eq!(
+            path_of("https://old.example/play/1-2-3.html").unwrap(),
+            "/play/1-2-3.html"
+        );
     }
 
     #[test]
@@ -1226,7 +1401,7 @@ mod tests {
               <div class="search-result-item-main" id="vodInfo">
                 <div class="title">斗罗大陆2绝世唐门</div>
               </div></div></a>"#;
-        let items = parse_search(html);
+        let items = parse_search(html, "https://www.dushe3.app");
         assert_eq!(items.len(), 1);
         assert_eq!(items[0]["title"], "斗罗大陆2绝世唐门");
     }

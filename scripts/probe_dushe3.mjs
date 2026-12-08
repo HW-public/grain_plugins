@@ -29,6 +29,11 @@ function envelope(status, body, headers = {}) {
   return JSON.stringify({ status, body, headers });
 }
 
+/** 插件在无 cookie 时会先 GET 首页解挑战；探针对此直接回小页。 */
+function warmUrl(url) {
+  return /^https:\/\/www\.dushe[1-5]\.app\/$/.test(url);
+}
+
 /** 生成接近站点真实形态的大页面（含大量脚注，直链/剧集分别落在头尾）。 */
 function bigDetailPage(episodes, fillerKb) {
   // 真实站点结构：一条线路一个 `div.episode-list`，其中平铺全部剧集锚点。
@@ -114,6 +119,9 @@ async function runScenario({ input, fn = 'detail', responder, maxSteps = 200 }) 
           call.pending = false;
           return 0;
         }
+        // 先走一次真机逻辑：850 挑战页自动求解会额外请求首页/重试，
+        // 探针要显式表态，否则每次 warm 都按默认 responder 返回，可能撞上
+        // 大页夹具把 ABI 堆撑爆。
         const response = responder(call.url, call.req);
         const encoded = encoder.encode(response);
         // 记录峰值缓冲需求，顺便断言窗口化确实避免了整页信封。
@@ -181,7 +189,8 @@ if (DETAIL.length < 1024 * 1024 || PLAY.length < 1024 * 1024) {
 const detail = await runScenario({
   fn: 'detail',
   input: '/detail/172932.html',
-  responder: () => envelope(200, DETAIL),
+  responder: (url) =>
+    warmUrl(url) ? envelope(200, '<html>warm</html>') : envelope(200, DETAIL),
 });
 if (detail.error) throw new Error(`detail error: ${detail.error}`);
 const d = JSON.parse(detail.result);
@@ -195,7 +204,8 @@ if (!d.episodes[0].url.includes('/play/172932-41-100000.html')) {
 const watch = await runScenario({
   fn: 'watch',
   input: 'https://www.dushe3.app/play/172932-41-15484.html',
-  responder: () => envelope(200, PLAY),
+  responder: (url) =>
+    warmUrl(url) ? envelope(200, '<html>warm</html>') : envelope(200, PLAY),
 });
 if (watch.error) throw new Error(`watch error: ${watch.error}`);
 const w = JSON.parse(watch.result);

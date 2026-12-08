@@ -4,7 +4,7 @@
 播放器为 xgplayer + HLS。
 
 - package：`dushe3.app`
-- 类型：`movie`，author `grain-engine`，version `v0.2.0`
+- 类型：`movie`，author `grain-engine`，version `v0.3.0`
 
 ## 选 Rust 的原因
 
@@ -79,10 +79,20 @@ Rust PDK 堆 2 MiB、缓冲自动翻倍，且本插件额外做了窗口解析�
 | `detail(url)` | 入参为 `/detail/<id>.html` 或裸 id。返回 `{"title","cover","description","episodes":[{"title","url"}]}`；剧集只取第一条线路（避免多 sid 重复） |
 | `watch(url)` | 入参 `/play/<id>-<sid>-<nid>.html`。取 `playSource.src`；非 `.m3u8`/`.mp4` 时依次尝试同集其它 sid（1..40） |
 
-## 已知限制
+## 多镜像
 
-- 站点域名会轮换（`dushe1..5.app`），`BASE` 固定为 `www.dushe3.app`，
-  换域名需改源码并发版。各镜像的挑战 cookie 不通用。
+站点有一批互为镜像的域名（2026-12 实测可用：`www.dushe1`…`www.dushe6.app`、
+`www.dushe8.app`、`www.dushe9.app`、`www.dushe3.com`）。镜像之间
+**页面字节完全一致**（同 MD5）、**挑战串一致**、**cookie 跨域通用**，
+所以任一可用都等价。
+
+- `MIRRORS` 按优先级列出全部镜像，`permissions.net` 必须同步覆盖；
+- 请求失败（传输层错误 / 5xx）时按顺序**自动换下一个镜像**重试，
+  成功后记住该镜像，后续调用直接命中；
+- `detail`/`watch` 的入参无论是完整 URL（可能来自旧域名或别的镜像）还是裸 id，
+  都归一成 path 在**当前镜像**上重建，不会把失效域名带进结果。
+
+## 已知限制
 - 搜索的 `t` 参数与挑战 cookie 无关，但同样会随部署变化；取不到时返回
   `plugin: search page missing t token`。
 - 剧集只取第一条线路；若主题把特别篇放在前面，会只返回特别篇。
