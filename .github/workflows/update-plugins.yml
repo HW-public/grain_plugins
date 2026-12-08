@@ -69,6 +69,25 @@ jobs:
       - name: Build and sign dist
         run: TAG="plugins-latest" PLUGIN_SIGNING_KEY="$RUNNER_TEMP/plugin-signing.pem" bash scripts/build_dist.sh
 
+      # gh-release 只覆盖同名附件、不删多余附件；下架的插件会一直挂在 Release 上。
+      # 这里是增量分发，Release 附件必须与本次 dist/ 完全一致。
+      - name: Prune stale release assets
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          if ! gh release view plugins-latest --json assets --jq '.assets[].name' > "$RUNNER_TEMP/existing.txt" 2>/dev/null; then
+            echo "release plugins-latest does not exist yet; nothing to prune"
+            exit 0
+          fi
+          ls dist > "$RUNNER_TEMP/keep.txt"
+          while IFS= read -r name; do
+            [ -z "$name" ] && continue
+            if ! grep -qxF "$name" "$RUNNER_TEMP/keep.txt"; then
+              echo "deleting stale asset: $name"
+              gh release delete-asset plugins-latest "$name" --yes
+            fi
+          done < "$RUNNER_TEMP/existing.txt"
+
       # 发布到固定 tag 的 Release，覆盖旧附件。App 始终拉 latest。
       - name: Publish to plugins-latest release
         uses: softprops/action-gh-release@v2
