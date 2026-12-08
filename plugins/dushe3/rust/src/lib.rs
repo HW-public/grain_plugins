@@ -1,0 +1,1233 @@
+//! 毒蛇电影（dushe 系列，当前 dushe3.app）插件 —— 网页抓取实现。
+//!
+//! ## 站点特征（2026-12 实测）
+//!
+//! - 自定义前端（不是 maccms 模板），播放器 xgplayer + HLS。
+//! - **全站有 cdndefend 反爬**：除 `/search`、`/rss/*`、`/robots.txt` 外，
+//!   首页 / 详情 / 播放一律返回 HTTP 850 + 一段 JS 挑战页。
+//! - 挑战是 SHA-1 工作量证明：找最小 `i` 使
+//!   `SHA1(c + i)` 的第 `n`、`n+1` 字节为 `0xB0, 0x0B`，
+//!   其中 `n` = 挑战串 `c` 首字符的十六进制值（`c` 为 40 位 hex）。
+//!   解出后写 cookie `cdndefend_js_cookie=<c><i>`，该 cookie 对全站有效，
+//!   但会随站点部署轮换（`c` 变化即失效）。
+//! - 页面体积：首页 250 KB，列表 80~140 KB，详情 110 KB~1.05 MB，
+//!   播放页 150 KB~1.5 MB。Rust PDK 的 ABI 堆 2 MiB、接收缓冲自动翻倍，
+//!   因此大页面能装下（TS PDK 的 1 MiB 上限装不下，这是本插件用 Rust 的
+//!   直接原因）。
+//!
+//! ## 反爬应对
+//!
+//! 挑战由插件**自己解**：宿主对任何状态码都回传响应正文（`validateStatus`
+//! 恒真），850 的挑战页能拿到；插件提取挑战串 `c`、跑 SHA-1 工作量证明、
+//! 写入 cookie 后重试原请求。单次求解实测 52~136 ms（wasm，5 个真实挑战串），
+//! 最坏 2M 次迭代约 1.8 s——宿主用**时间**预算（epoch）限制单次调用，30 s
+//! 默认预算绰绰有余。
+//!
+//! `set_cookie` 私有导出保留为**手动兜底**：自动求解失败（挑战算法变更、
+//! 迭代上限内无解）时，宿主仍可注入浏览器里拿到的 cookie。
+
+mod pow;
+mod rawhttp;
+
+use grain_pdk::{plugin_fn, plugin_meta, Error, HttpResponse, Result};
+use serde_json::{json, Value};
+
+plugin_meta! {
+    abiVersion: 1,
+    "name": "毒蛇电影",
+    "version": "v0.2.0",
+    "type": "movie",
+    "package": "dushe3.app",
+    "author": "grain-engine",
+    "lang": "zh-cn",
+    "webSite": "https://www.dushe3.app",
+    "nsfw": false,
+    // 实际 import：grain_http_request（含 rawhttp 自建通道）、grain_log；
+    // grain_event_wait 是异步桥本体，不属于任何能力。
+    capabilities: ["http", "log"],
+    permissions: {
+        // 插件只请求 BASE 一个主机（latest/search/detail/watch 与 sid 变体
+        // 全部拼在 BASE 上）。封面/直链由站点页面给出，只作结果返回、不再
+        // 由插件发起请求，因此无需声明。
+        net: ["https://www.dushe3.app:443"],
+        log: true,
+    },
+}
+
+/// 站点主域名。dushe 系列有多个镜像（dushe1..5.app），挑战 cookie 各域
+/// 独立，因此不做自动故障转移 —— 换域名时改这里并发版。
+const BASE: &str = "https://www.dushe3.app";
+
+const UA: &str = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 \
+(KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36";
+
+// 注入的 cookie（`cdndefend_js_cookie=...`）。空串 = 未注入。
+// 两条来源：① 850 时插件自动求解写入（见 [solve_challenge]）；
+// ② 宿主通过 `set_cookie` 私有导入手动注入（自动求解失败时的兜底）。
+thread_local! {
+    static COOKIE: ::std::cell::RefCell<String> = const { ::std::cell::RefCell::new(String::new()) };
+}
+
+/// PoW 迭代上限。实测 5 个真实挑战串命中在 6.2 万~16 万次；2M 留 12 倍余量，
+/// 跑满约 1.8 s（wasm 实测），仍在宿主 30 s 时间预算内。
+const POW_MAX_ITERS: u32 = 2_000_000;
+
+/// 用挑战页正文解出 cookie 并写入 [COOKIE]；成功返回 true。
+///
+/// 挑战页形态：`const a0_0x..=['<40 hex>','cdndefend_js_cookie=',...]`。
+/// 解出后 `cdndefend_js_cookie=<c><i>` 对全站有效（无状态、不绑 UA/会话，
+/// 2026-12-08 实测），站点重新部署换 `c` 时才需重解。
+fn solve_challenge(page: &str) -> bool {
+    let c = pow::extract_challenge(page);
+    if c.len() != 40 {
+        return false;
+    }
+    match pow::solve(&c, POW_MAX_ITERS) {
+        Some(i) => {
+            COOKIE.with(|slot| {
+                *slot.borrow_mut() = format!("cdndefend_js_cookie={}{}", c, i);
+            });
+            true
+        }
+        None => false,
+    }
+}
+
+fn cookie_header() -> String {
+    COOKIE.with(|c| {
+        let v = c.borrow();
+        if v.is_empty() {
+            "{}".to_string()
+        } else {
+            format!(
+                "{{\"User-Agent\":{},\"Referer\":{},\"Cookie\":{}}}",
+                serde_json::to_string(UA).unwrap(),
+                serde_json::to_string(&format!("{}/", BASE)).unwrap(),
+                serde_json::to_string(v.as_str()).unwrap()
+            )
+        }
+    })
+}
+
+fn plain_headers() -> String {
+    format!(
+        "{{\"User-Agent\":{},\"Referer\":{}}}",
+        serde_json::to_string(UA).unwrap(),
+        serde_json::to_string(&format!("{}/", BASE)).unwrap()
+    )
+}
+
+fn absolute(u: &str) -> String {
+    let u = u.trim();
+    if u.is_empty() {
+        return String::new();
+    }
+    if u.starts_with("http://") || u.starts_with("https://") {
+        return u.to_string();
+    }
+    if let Some(rest) = u.strip_prefix("//") {
+        // 协议相对：`//cdn.x/a.jpg` → `https://cdn.x/a.jpg`（strip 已去掉两个斜杠）。
+        return format!("https://{}", rest);
+    }
+    if u.starts_with('/') {
+        return format!("{}{}", BASE, u);
+    }
+    format!("{}/{}", BASE, u)
+}
+
+fn ensure_http_ok(resp: &HttpResponse, what: &str) -> Result<()> {
+    if resp.status == 850 {
+        return Err(Error::with_code(
+            "plugin",
+            format!("{} 的 cdndefend 挑战自动求解失败，请重试", what),
+        ));
+    }
+    if resp.status < 200 || resp.status >= 400 {
+        return Err(Error::with_code(
+            "http",
+            format!("{} HTTP {}", what, resp.status),
+        ));
+    }
+    Ok(())
+}
+
+/// 把宿主能力层错误翻译成对用户有意义的错误。
+fn translate_host_err(e: Error, what: &str) -> Error {
+    Error::with_code(e.code, format!("{}: {}", what, e.message))
+}
+
+/// GET 并保证拿到正文；遇 850 挑战页自动求解 cookie 后**重试一次**。
+///
+/// 850 的正文就是挑战页（宿主对任何状态码都回传 body），从中提取挑战串、
+/// 跑 PoW、写 cookie，然后用新 cookie 重发同一请求。重试仍是 850 才报错
+/// ——那说明挑战算法变了或迭代上限内无解，属于需要人工跟进的站点变更。
+async fn fetch(url: &str, what: &str) -> Result<String> {
+    let resp = grain_pdk::http("GET", url, &cookie_header(), "")
+        .await
+        .map_err(|e| translate_host_err(e, what))?;
+    if resp.status != 850 {
+        ensure_http_ok(&resp, what)?;
+        return Ok(resp.body);
+    }
+    if !solve_challenge(&resp.body) {
+        return Err(Error::with_code(
+            "plugin",
+            format!("{} 的 cdndefend 挑战无法自动求解（算法可能已变更）", what),
+        ));
+    }
+    let retry = grain_pdk::http("GET", url, &cookie_header(), "")
+        .await
+        .map_err(|e| translate_host_err(e, what))?;
+    ensure_http_ok(&retry, what)?;
+    Ok(retry.body)
+}
+
+/// 大页面专用：走原始 import，只反转义正文里含 `marker` 的窗口。
+///
+/// 数据位置：详情页所需内容在页面 5% 处（标题/简介/剧集），播放页直链在 99% 处。
+/// 整页反转义 1.4 MB 要 116M fuel，窗口化后只反转义命中窗口。
+///
+/// 关键：同一 marker 可能头尾都出现（详情页末尾的「相关推荐」也含
+/// `episode-list`）。因此两个方向都看，取**未命中区的长度更短**的那侧
+/// —— 它更可能包住完整目标块，而不是被截断的边角。
+///
+/// 850 挑战与 [fetch] 同样自动求解后重试一次；挑战页只有 ~6.5 KB，
+/// 不走窗口逻辑，直接整页提取挑战串。
+async fn fetch_around(url: &str, what: &str, marker: &str) -> Result<String> {
+    let raw = rawhttp::get_raw(url, &cookie_header()).await?;
+    let (status, body_raw) = raw_body(&raw).map_err(|e| translate_host_err(e, what))?;
+
+    if status == 850 {
+        // 挑战页正文未经反转义也含明文 40-hex 挑战串（在 JS 数组字面量里），
+        // 直接解；解出后带新 cookie 重试一次。
+        if !solve_challenge(body_raw) {
+            return Err(Error::with_code(
+                "plugin",
+                format!("{} 的 cdndefend 挑战无法自动求解（算法可能已变更）", what),
+            ));
+        }
+        let retry_raw = rawhttp::get_raw(url, &cookie_header()).await?;
+        let (status, body_raw) = raw_body(&retry_raw).map_err(|e| translate_host_err(e, what))?;
+        if !(200..400).contains(&status) {
+            return Err(Error::with_code(
+                "http",
+                format!("{} HTTP {}", what, status),
+            ));
+        }
+        return windowed_unescape(body_raw, marker);
+    }
+    if !(200..400).contains(&status) {
+        return Err(Error::with_code(
+            "http",
+            format!("{} HTTP {}", what, status),
+        ));
+    }
+    windowed_unescape(body_raw, marker)
+}
+
+/// 在原始（未反转义）正文里按 marker 定位并只反转义命中窗口。
+fn windowed_unescape(body_raw: &str, marker: &str) -> Result<String> {
+    // 先在未反转义的原始窗口里找 marker（命中才反转义，省掉重复开销）。
+    let mut size = 256 * 1024;
+    loop {
+        let head_raw = head(body_raw, size);
+        let tail_raw = tail(body_raw, size);
+        let head_hit = head_raw.contains(marker);
+        let tail_hit = tail_raw.contains(marker);
+
+        let picked = match (head_hit, tail_hit) {
+            (false, false) => None,
+            (true, false) => Some(head_raw),
+            (false, true) => Some(tail_raw),
+            (true, true) => {
+                // 两侧都命中：未覆盖区域的长度越小，目标块越可能完整。
+                let head_missing = body_raw.len() - head_raw.len();
+                let tail_missing = body_raw.len() - tail_raw.len();
+                Some(if head_missing <= tail_missing {
+                    head_raw
+                } else {
+                    tail_raw
+                })
+            }
+        };
+
+        if let Some(win) = picked {
+            return Ok(unescape_json(win));
+        }
+        if size >= body_raw.len() {
+            return Ok(unescape_json(body_raw));
+        }
+        size = (size * 2).min(body_raw.len());
+    }
+}
+
+// ---------------------------------------------------------------------------
+// 极简 HTML 扫描工具（wasm 内无正则，全部线性 indexOf）
+// ---------------------------------------------------------------------------
+
+/// 取 `key="value"` 的属性值。
+fn attr(block: &str, key: &str) -> String {
+    let needle = format!("{}=\"", key);
+    let hay = block.as_bytes();
+    let Some(i) = find_bytes(hay, needle.as_bytes(), 0) else {
+        return String::new();
+    };
+    let start = i + needle.len();
+    match find_bytes(hay, b"\"", start) {
+        Some(j) => block[start..j].to_string(),
+        None => String::new(),
+    }
+}
+
+/// 取 JSON 对象里 `"key":"value"` 的字符串值（含基本转义还原）。
+///
+/// 注意不能用 `attr()`：那是 HTML 的 `key="value"` 形态，对 JSON 的
+/// `"key":"value"` 会错位（键名自带引号 + 冒号分隔）。
+fn json_str(envelope: &str, key: &str) -> String {
+    let needle = format!("\"{}\":", key);
+    let hay = envelope.as_bytes();
+    let Some(i) = find_bytes(hay, needle.as_bytes(), 0) else {
+        return String::new();
+    };
+    let mut p = i + needle.len();
+    while p < hay.len() && (hay[p] as char).is_ascii_whitespace() {
+        p += 1;
+    }
+    if p >= hay.len() || hay[p] != b'"' {
+        return String::new();
+    }
+    p += 1;
+    let start = p;
+    while p < hay.len() {
+        match hay[p] {
+            0x5C => p += 2,
+            b'"' => return unescape_json(&envelope[start..p]),
+            _ => p += 1,
+        }
+    }
+    String::new()
+}
+/// 按**字节**扫描并批量拷贝非标签段：页面 1 MB、中文占比高，逐 `char`
+/// 迭代会让 fuel 翻倍（实测 1 MB 详情页从 99M 降到 ~40M）。
+fn strip_tags(s: &str) -> String {
+    let b = s.as_bytes();
+    let mut out = Vec::with_capacity(b.len());
+    let mut i = 0;
+    while i < b.len() {
+        if b[i] == b'<' {
+            match find_byte(b, i + 1, b'>') {
+                Some(j) => i = j + 1,
+                None => break,
+            }
+        } else {
+            let start = i;
+            while i < b.len() && b[i] != b'<' {
+                i += 1;
+            }
+            out.extend_from_slice(&b[start..i]);
+        }
+    }
+    // 输入是同源 UTF-8 的子串，裁掉完整标签后仍是合法 UTF-8。
+    String::from_utf8(out).unwrap_or_default()
+}
+
+#[inline]
+fn find_byte(b: &[u8], from: usize, target: u8) -> Option<usize> {
+    b[from..]
+        .iter()
+        .position(|&c| c == target)
+        .map(|p| p + from)
+}
+
+/// 常见 HTML 实体解码（够用即可；站点正文只有 &amp; &quot; &#39; &nbsp;）。
+fn decode_entities(s: &str) -> String {
+    if !s.contains('&') {
+        return s.to_string();
+    }
+    s.replace("&amp;", "&")
+        .replace("&quot;", "\"")
+        .replace("&#39;", "'")
+        .replace("&apos;", "'")
+        .replace("&lt;", "<")
+        .replace("&gt;", ">")
+        .replace("&nbsp;", " ")
+}
+
+fn clean_text(s: &str) -> String {
+    decode_entities(&strip_tags(s)).trim().to_string()
+}
+
+/// 从尾部倒查 `needle`（`needle` 通常只有十几字节，逆向扫描代价恒定）。
+fn rfind_bytes(hay: &[u8], needle: &[u8]) -> Option<usize> {
+    if needle.is_empty() || hay.len() < needle.len() {
+        return None;
+    }
+    let last = needle[needle.len() - 1];
+    let mut end = hay.len(); // 作为 [0, end) 的搜索终点
+    loop {
+        if end < needle.len() {
+            return None;
+        }
+        let i = end - needle.len();
+        if hay[i + needle.len() - 1] == last && &hay[i..i + needle.len()] == needle {
+            return Some(i);
+        }
+        end = i + needle.len() - 1;
+    }
+}
+
+/// 在 `hay` 中从 `from` 起找 `needle`（字节级）。
+///
+/// Rust 的 `str::find(&str)` 在 wasm 下约 73 fuel/字节——1 MB 页面单次定位
+/// 就要 70M，直接吃光宿主 1e8 预算。`&[u8]::position` 对首字节走 memchr
+/// 特化，快一个数量级；命中后再逐字节比对。
+fn find_bytes(hay: &[u8], needle: &[u8], from: usize) -> Option<usize> {
+    if needle.is_empty() || from >= hay.len() {
+        return None;
+    }
+    let first = needle[0];
+    let last_start = hay.len().saturating_sub(needle.len());
+    let mut i = from;
+    while i <= last_start {
+        // 首字节用 memchr（position 对 u8 有特化）。
+        let off = hay[i..=last_start].iter().position(|&b| b == first)?;
+        let at = i + off;
+        if &hay[at..at + needle.len()] == needle {
+            return Some(at);
+        }
+        i = at + 1;
+    }
+    None
+}
+
+/// 在 `s` 中找出所有 `start_pat` 到 `end_pat` 之间的块（不含两端）。
+fn blocks<'a>(s: &'a str, start_pat: &str, end_pat: &str) -> Vec<&'a str> {
+    let hay = s.as_bytes();
+    let (sp, ep) = (start_pat.as_bytes(), end_pat.as_bytes());
+    let mut out = Vec::new();
+    let mut pos = 0;
+    while let Some(i) = find_bytes(hay, sp, pos) {
+        let begin = i + sp.len();
+        let Some(j) = find_bytes(hay, ep, begin) else {
+            break;
+        };
+        out.push(&s[begin..j]);
+        pos = j + ep.len();
+    }
+    out
+}
+
+/// 只取第一个块（大页面里避免扫完全文）。
+fn first_block<'a>(s: &'a str, start_pat: &str, end_pat: &str) -> Option<&'a str> {
+    let hay = s.as_bytes();
+    let sp = start_pat.as_bytes();
+    let i = find_bytes(hay, sp, 0)?;
+    let begin = i + sp.len();
+    let j = find_bytes(hay, end_pat.as_bytes(), begin)?;
+    Some(&s[begin..j])
+}
+
+/// 在块内找全部匹配，但最多取 `limit` 个。
+fn blocks_limited<'a>(s: &'a str, start_pat: &str, end_pat: &str, limit: usize) -> Vec<&'a str> {
+    let hay = s.as_bytes();
+    let (sp, ep) = (start_pat.as_bytes(), end_pat.as_bytes());
+    let mut out = Vec::new();
+    let mut pos = 0;
+    while out.len() < limit {
+        let Some(i) = find_bytes(hay, sp, pos) else {
+            break;
+        };
+        let begin = i + sp.len();
+        let Some(j) = find_bytes(hay, ep, begin) else {
+            break;
+        };
+        out.push(&s[begin..j]);
+        pos = j + ep.len();
+    }
+    out
+}
+
+/// 封面：在块内找第一张 `data-original`，但跳过占位图。
+///
+/// 站点列表/详情页的封面结构有两种：
+/// - 正常：`<img data-original="/vod1/vod/cover/...jpg">`
+/// - 占位 + 真图：第一张是 `logo_placeholder_*` 或带 `id="noneCoverImg"`，
+///   第二张才是真封面。
+fn cover_of(block: &str) -> String {
+    let hay = block.as_bytes();
+    let pat = b"data-original=\"";
+    let mut pos = 0;
+    while let Some(i) = find_bytes(hay, pat, pos) {
+        let start = i + pat.len();
+        let Some(j) = find_bytes(hay, b"\"", start) else {
+            break;
+        };
+        let v = &block[start..j];
+        pos = j + 1;
+        if v.contains("logo_placeholder") {
+            continue;
+        }
+        return v.to_string();
+    }
+    String::new()
+}
+
+/// 详情 id：`/detail/<id>.html`；入参也可以是裸 id。
+fn detail_id(u: &str) -> String {
+    let u = u.trim();
+    if let Some(i) = u.find("/detail/") {
+        let rest = &u[i + "/detail/".len()..];
+        let id: String = rest.chars().take_while(|c| c.is_ascii_digit()).collect();
+        if !id.is_empty() {
+            return id;
+        }
+    }
+    let bare: String = u.chars().take_while(|c| c.is_ascii_digit()).collect();
+    bare
+}
+
+// ---------------------------------------------------------------------------
+// 列表解析：首页 / 列表页的 `div.module-item` 块
+// ---------------------------------------------------------------------------
+
+/// 块内去掉起始标签的属性部分：返回第一个 `>` 之后的文本。
+fn text_after_tag(seg: &str) -> &str {
+    match seg.find('>') {
+        Some(i) => &seg[i + 1..],
+        None => seg,
+    }
+}
+
+fn parse_items(html: &str) -> Vec<Value> {
+    let mut out = Vec::new();
+    // module-item 是兄弟节点，按起始位置切成 [start, next_start) 的块；
+    // 用「起止同一个串」的 blocks() 会丢掉最后一截（没有后继起始标记）。
+    let start_pat = "<div class=\"module-item\">";
+    let hay = html.as_bytes();
+    let sp = start_pat.as_bytes();
+    let mut starts = Vec::new();
+    let mut pos = 0;
+    while let Some(i) = find_bytes(hay, sp, pos) {
+        starts.push(i);
+        pos = i + sp.len();
+    }
+    let mut blocks_vec: Vec<&str> = Vec::with_capacity(starts.len());
+    for (k, &begin) in starts.iter().enumerate() {
+        let end = starts.get(k + 1).copied().unwrap_or(html.len());
+        blocks_vec.push(&html[begin + sp.len()..end]);
+    }
+    for block in blocks_vec {
+        let href = attr(block, "href");
+        if !href.contains("/detail/") {
+            continue;
+        }
+        // v-item-title 是「广告 / 真标题 / 广告」三连，取第一个不含广告词的。
+        let title = blocks_limited(block, "<div class=\"v-item-title\"", "</div>", 3)
+            .into_iter()
+            .map(|b| clean_text(text_after_tag(b)))
+            .find(|t| {
+                !t.is_empty() && !t.contains("可可影视") && !t.contains("kekys") && t != "广告"
+            })
+            .unwrap_or_default();
+        if title.is_empty() {
+            continue;
+        }
+        let update = first_block(block, "<div class=\"v-item-bottom\">", "</div>")
+            .map(|b| clean_text(text_after_tag(b)))
+            .unwrap_or_default();
+        // 封面：站点在活动封面前放一张固定占位图（v-item-cover 里的
+        // id="noneCoverImg" 或 logo_placeholder_*），跳过它取下一张。
+        let cover = first_block(block, "<div class=\"v-item-cover\"", "</div>")
+            .map(cover_of)
+            .unwrap_or_default();
+        out.push(json!({
+            "title": title,
+            "url": absolute(&href),
+            "cover": absolute(&cover),
+            "update": update,
+        }));
+    }
+    out
+}
+
+// ---------------------------------------------------------------------------
+// 搜索解析：`a.search-result-item` 块
+// ---------------------------------------------------------------------------
+
+fn parse_search(html: &str) -> Vec<Value> {
+    let mut out = Vec::new();
+    let hay = html.as_bytes();
+    let mut pos = 0;
+    let start_pat = "<a href=\"/detail/";
+    let start_b = start_pat.as_bytes();
+    while let Some(i) = find_bytes(hay, start_b, pos) {
+        let begin = i;
+        let Some(j) = find_bytes(hay, b"</a>", begin) else {
+            break;
+        };
+        let block = &html[begin..j];
+        pos = j + 4;
+        if !block.contains("search-result-item") {
+            continue;
+        }
+        let href = attr(block, "href");
+        let title = first_block(block, "<div class=\"title\">", "</div>")
+            .map(clean_text)
+            .unwrap_or_default();
+        if title.is_empty() {
+            continue;
+        }
+        out.push(json!({
+            "title": title,
+            "url": absolute(&href),
+            "cover": absolute(&cover_of(block)),
+            "update": "",
+        }));
+    }
+    out
+}
+
+// ---------------------------------------------------------------------------
+// 详情解析
+// ---------------------------------------------------------------------------
+
+fn detail_title(html: &str) -> String {
+    // 结构：<div class="detail-title"> <strong>广告</strong> <strong>真标题</strong>
+    //       <strong>广告</strong> </div>；取第二个 strong，找不到则取第一个非广告项。
+    let Some(seg) = first_block(html, "<div class=\"detail-title", "</div>") else {
+        return String::new();
+    };
+    let strongs: Vec<String> = blocks_limited(seg, "<strong>", "</strong>", 3)
+        .into_iter()
+        .map(clean_text)
+        .collect();
+    if strongs.len() >= 2 {
+        return strongs[1].clone();
+    }
+    strongs
+        .into_iter()
+        .find(|t| !t.is_empty() && !t.contains("𝕜") && !t.contains("kekys"))
+        .unwrap_or_default()
+}
+
+fn detail_desc(html: &str) -> String {
+    first_block(html, "<div class=\"detail-desc\">", "</div>")
+        .map(clean_text)
+        .unwrap_or_default()
+}
+
+/// 剧集：按 `div.episode-list` 分线，只取第一个（默认展示线）的全部
+/// `a.episode-item`，避免多线路重复。
+fn detail_episodes(html: &str) -> Vec<Value> {
+    let Some(lists) = first_block(html, "<div class=\"episode-list\"", "</div>") else {
+        return Vec::new();
+    };
+    let mut out: Vec<Value> = Vec::new();
+    let mut seen: Vec<String> = Vec::new();
+    for item in blocks(lists, "<a href=\"", "</a>") {
+        let Some(q) = item.find('"') else { continue };
+        let href = &item[..q];
+        if !href.contains("/play/") {
+            continue;
+        }
+        let url = absolute(href);
+        if seen.contains(&url) {
+            continue;
+        }
+        let span = first_block(item, "<span>", "</span>")
+            .map(clean_text)
+            .unwrap_or_default();
+        let title = if span.is_empty() {
+            format!("第{}集", out.len() + 1)
+        } else {
+            span
+        };
+        seen.push(url.clone());
+        out.push(json!({ "title": title, "url": url }));
+    }
+    out
+}
+
+fn map_detail(html: &str, id: &str) -> Value {
+    let title = detail_title(html);
+    json!({
+        "title": if title.is_empty() { format!("dushe {}", id) } else { title },
+        "cover": absolute(&cover_of(html)),
+        "description": detail_desc(html),
+        "episodes": detail_episodes(html),
+    })
+}
+
+// ---------------------------------------------------------------------------
+// 播放页解析
+// ---------------------------------------------------------------------------
+
+/// `gogogo()` 里的 `playSource = { src: "...", type: "..." }`。
+fn play_source(html: &str) -> String {
+    let Some(seg) = first_block(html, "const playSource = {", "};") else {
+        return String::new();
+    };
+    // JS 对象字面量用 `src:`，这里就地取引号内的值。
+    let Some(i) = seg.find("src:") else {
+        return String::new();
+    };
+    let start = match seg[i + 4..].find('"') {
+        Some(q) => i + 4 + q + 1,
+        None => return String::new(),
+    };
+    match seg[start..].find('"') {
+        Some(end) => seg[start..start + end].to_string(),
+        None => String::new(),
+    }
+}
+
+fn is_media_url(u: &str) -> bool {
+    let lower = u.to_lowercase();
+    lower.contains(".m3u8") || lower.contains(".mp4")
+}
+
+/// 播放页里除当前集之外的其它线路（同一集 nid 的 sid 变体）：
+/// 依次切换 sid 1..=40 找一个能给出 m3u8 直链的线路。
+fn sid_variants(url: &str) -> Vec<String> {
+    // /play/<id>-<sid>-<nid>.html
+    let Some(caps) = url.strip_prefix(BASE) else {
+        return Vec::new();
+    };
+    let Some(rest) = caps.strip_prefix("/play/") else {
+        return Vec::new();
+    };
+    let parts: Vec<&str> = rest.trim_end_matches(".html").split('-').collect();
+    if parts.len() != 3 {
+        return Vec::new();
+    }
+    let (id, nid) = (parts[0], parts[2]);
+    let cur: i32 = parts[1].parse().unwrap_or(-1);
+    let mut out = Vec::new();
+    for sid in 1..=40 {
+        if sid == cur {
+            continue;
+        }
+        out.push(format!("{}/play/{}-{}-{}.html", BASE, id, sid, nid));
+    }
+    out
+}
+
+// ---------------------------------------------------------------------------
+// 业务入口
+// ---------------------------------------------------------------------------
+
+async fn do_latest(page: u32) -> Result<Value> {
+    let url = if page <= 1 {
+        format!("{}/label/new.html", BASE)
+    } else {
+        // 列表页分页用 maccms 风格的 /show/1-----<page>.html
+        format!("{}/show/1-----{}.html", BASE, page)
+    };
+    let html = fetch(&url, "latest").await?;
+    Ok(Value::Array(parse_items(&html)))
+}
+
+async fn do_search(kw: &str) -> Result<Value> {
+    let kw = kw.trim();
+    if kw.is_empty() {
+        return do_latest(1).await;
+    }
+    // 搜索页不校验挑战 cookie，但必须带页面签发的 t 参数：先取一次搜索页
+    // 读隐藏域 t，再带 t 正式搜索（两次 HTTP）。
+    let probe = format!("{}/search?k={}", BASE, grain_pdk::urlencode(kw));
+    let resp = grain_pdk::http("GET", &probe, &plain_headers(), "")
+        .await
+        .map_err(|e| translate_host_err(e, "search"))?;
+    ensure_http_ok(&resp, "search")?;
+    let token = "name=\"t\" value=\"";
+    let Some(i) = resp.body.find(token) else {
+        return Err(Error::msg("search page missing t token"));
+    };
+    let start = i + token.len();
+    let Some(end) = resp.body[start..].find('"') else {
+        return Err(Error::msg("search page t token malformed"));
+    };
+    let t = resp.body[start..start + end].to_string();
+    let url = format!(
+        "{}/search?t={}&k={}",
+        BASE,
+        grain_pdk::urlencode(&t),
+        grain_pdk::urlencode(kw)
+    );
+    let html = fetch(&url, "search").await?;
+    Ok(Value::Array(parse_search(&html)))
+}
+
+async fn do_detail(url: &str) -> Result<Value> {
+    let id = detail_id(url);
+    if id.is_empty() {
+        return Err(Error::msg("detail url must contain /detail/<id>.html"));
+    }
+    let target = format!("{}/detail/{}.html", BASE, id);
+    // 详情所需数据（标题/简介/剧集）在页面前段；窗口查找关键字 `episode-list`。
+    let html = fetch_around(&target, "detail", "episode-list").await?;
+    Ok(map_detail(&html, &id))
+}
+
+async fn do_watch(url: &str) -> Result<Value> {
+    let target = absolute(url);
+    if !target.contains("/play/") {
+        return Err(Error::msg(
+            "watch url must be a /play/<id>-<sid>-<nid>.html page",
+        ));
+    }
+
+    // 当前页优先。每次 step 只发一个 HTTP，避免烧穿 fuel。
+    // 直链在页面尾部 99% 处，窗口关键字用 `playSource`。
+    let html = fetch_around(&target, "watch", "const playSource").await?;
+    let direct = play_source(&html);
+    if is_media_url(&direct) {
+        return Ok(result(&direct));
+    }
+
+    // 当前线路不是直链（分享页/预告片），依次尝试同集的其它 sid。
+    for cand in sid_variants(&target) {
+        let Ok(page) = fetch(&cand, "watch").await else {
+            continue;
+        };
+        let src = play_source(&page);
+        if is_media_url(&src) {
+            grain_pdk::log(
+                grain_pdk::LogLevel::Info,
+                &format!("[dushe3] fallback line ok: {}", cand),
+            );
+            return Ok(result(&src));
+        }
+    }
+
+    Err(Error::msg(format!(
+        "no playable m3u8/mp4 source for {}",
+        target
+    )))
+}
+
+fn result(src: &str) -> Value {
+    json!({
+        "url": src,
+        "headers": {
+            "Referer": format!("{}/", BASE),
+            "User-Agent": UA,
+        },
+    })
+}
+
+// ---------------------------------------------------------------------------
+// ABI 导出
+// ---------------------------------------------------------------------------
+
+#[plugin_fn]
+pub async fn latest(page: u32) -> Result<Value> {
+    do_latest(page).await
+}
+
+#[plugin_fn]
+pub async fn search(keyword: String) -> Result<Value> {
+    do_search(&keyword).await
+}
+
+#[plugin_fn]
+pub async fn detail(url: String) -> Result<Value> {
+    do_detail(&url).await
+}
+
+#[plugin_fn]
+pub async fn watch(url: String) -> Result<Value> {
+    do_watch(&url).await
+}
+
+/// 私有导出：注入 cdndefend cookie（宿主在插件设置里保存后调用）。
+/// 入参为空串表示清除。返回 `{"ok":true}`。
+#[no_mangle]
+pub extern "C" fn set_cookie(ptr: i32) -> i32 {
+    let raw = unsafe { grain_pdk::take_abi_string(ptr) };
+    let v = raw.trim();
+    // 允许直接粘贴整段 Cookie 头，统一抽出 cdndefend_js_cookie=...
+    let cookie = v
+        .split(';')
+        .map(str::trim)
+        .find(|p| p.starts_with("cdndefend_js_cookie="))
+        .map(|p| p.to_string())
+        .unwrap_or_else(|| {
+            if v.starts_with("cdndefend_js_cookie=") {
+                v.to_string()
+            } else {
+                String::new()
+            }
+        });
+    COOKIE.with(|c| *c.borrow_mut() = cookie);
+    grain_pdk::alloc_abi_bytes(b"{\"ok\":true}")
+}
+
+// ---------------------------------------------------------------------------
+// 基准导出（仅 --features bench；用于测量解析大页面消耗的 fuel，不进发布产物）
+// ---------------------------------------------------------------------------
+
+#[cfg(feature = "bench")]
+#[no_mangle]
+pub extern "C" fn __bench_items(html_ptr: i32) -> i32 {
+    let html = unsafe { grain_pdk::take_abi_string(html_ptr) };
+    parse_items(&html).len() as i32
+}
+
+#[cfg(feature = "bench")]
+#[no_mangle]
+pub extern "C" fn __bench_detail(html_ptr: i32) -> i32 {
+    let html = unsafe { grain_pdk::take_abi_string(html_ptr) };
+    map_detail(&html, "0").to_string().len() as i32
+}
+
+#[cfg(feature = "bench")]
+#[no_mangle]
+pub extern "C" fn __bench_watch(html_ptr: i32) -> i32 {
+    let html = unsafe { grain_pdk::take_abi_string(html_ptr) };
+    play_source(&html).len() as i32
+}
+
+#[cfg(feature = "bench")]
+#[no_mangle]
+pub extern "C" fn __bench_search(html_ptr: i32) -> i32 {
+    let html = unsafe { grain_pdk::take_abi_string(html_ptr) };
+    parse_search(&html).len() as i32
+}
+
+/// 从宿主信封 `{"status":200,"headers":{...},"body":"..."}` 里取出 body
+/// **原始转义文本**（不建 serde 树、不反转义）。
+///
+/// 1.4 MB 的播放页用 serde 建树要 70M fuel，逐字节反转义要 120M，都吃光
+/// 宿主 1e8 的预算。这里只做一次线性定位，后续按需反转义窗口。
+fn raw_body(envelope: &str) -> Result<(i64, &str)> {
+    // 全部走字节级定位：str::find 在 wasm 下约 73 fuel/字节，
+    // 1.4 MB 信封扫一次就 70M，远超宿主单次 1e8 预算的合理占比。
+    let hay = envelope.as_bytes();
+
+    // status / code 都在信封头部，限定前缀查找（大页面里避免全信封扫描）。
+    let prefix = &envelope[..head(envelope, 4096).len()];
+    let phay = prefix.as_bytes();
+    let status = find_bytes(phay, b"\"status\":", 0).and_then(|i| {
+        let r = &envelope[i + 9..];
+        let r = r.trim_start();
+        let end = r
+            .as_bytes()
+            .iter()
+            .position(|b| !b.is_ascii_digit())
+            .unwrap_or(r.len());
+        r[..end].parse::<i64>().ok()
+    });
+
+    // 错误信封：{"code":...,"message":...}（无 status）。
+    if status.is_none() {
+        if let Some(ci) = find_bytes(phay, b"\"code\":", 0) {
+            if find_bytes(phay, b"\"message\":", 0).is_some() {
+                let code = json_str(envelope, "code");
+                let msg = json_str(envelope, "message");
+                let _ = ci;
+                return Err(Error::with_code(
+                    match code.as_str() {
+                        "http" => "http",
+                        "abi" => "abi",
+                        "fuel" => "fuel",
+                        "timeout" => "timeout",
+                        _ => "plugin",
+                    },
+                    msg,
+                ));
+            }
+        }
+    }
+
+    let key = b"\"body\":";
+    let Some(i) = find_bytes(hay, key, 0) else {
+        return Err(Error::with_code("abi", "host envelope missing body"));
+    };
+    let mut start = i + key.len();
+    while start < hay.len() && (hay[start] as char).is_ascii_whitespace() {
+        start += 1;
+    }
+    if start >= hay.len() || hay[start] != b'"' {
+        return Err(Error::with_code(
+            "abi",
+            "host envelope body is not a string",
+        ));
+    }
+    start += 1;
+
+    // 宿主信封的键序固定为 status → body → headers（Dart jsonEncode 保序），
+    // 所以 body 的结束引号紧邻末尾的 `","headers":`。从尾部倒查几千字节即可，
+    // 不必扫完整 1.4 MB（正查要 80M fuel）。
+    const SUFFIX: &[u8] = b"\",\"headers\":";
+    let end = rfind_bytes(hay, SUFFIX)
+        .ok_or_else(|| Error::with_code("abi", "host envelope missing headers suffix"))?;
+    if end < start {
+        return Err(Error::with_code("abi", "host envelope body inverted"));
+    }
+    Ok((status.unwrap_or(0), &envelope[start..end]))
+}
+
+/// 反转义 JSON 字符串内容（批量拷贝非转义段）。
+fn unescape_json(raw: &str) -> String {
+    // 绝大多数 HTML 段没有转义：一次 memchr 扫描即可判定，未命中直接借用。
+    let b = raw.as_bytes();
+    const BACKSLASH: u8 = 0x5C;
+    let Some(mut i) = find_byte(b, 0, BACKSLASH) else {
+        return raw.to_string();
+    };
+    let mut out = Vec::with_capacity(b.len());
+    let mut run = 0;
+    loop {
+        out.extend_from_slice(&b[run..i]);
+        i += 1;
+        if i >= b.len() {
+            break;
+        }
+        match b[i] {
+            b'n' => out.push(b'\n'),
+            b'r' => out.push(b'\r'),
+            b't' => out.push(b'\t'),
+            b'b' => out.push(0x08),
+            b'f' => out.push(0x0C),
+            b'"' => out.push(b'"'),
+            b'\\' => out.push(b'\\'),
+            b'/' => out.push(b'/'),
+            b'u' => {
+                let cp = hex4(&b[i + 1..]);
+                i += 4;
+                if (0xD800..0xDC00).contains(&cp)
+                    && i + 6 < b.len()
+                    && b[i + 1] == b'\\'
+                    && b[i + 2] == b'u'
+                {
+                    let lo = hex4(&b[i + 3..]);
+                    i += 6;
+                    let c = 0x10000
+                        + (((cp - 0xD800) as u32) << 10)
+                        + (lo as u32).saturating_sub(0xDC00);
+                    push_char(&mut out, char::from_u32(c).unwrap_or('\u{FFFD}'));
+                } else {
+                    push_char(&mut out, char::from_u32(cp as u32).unwrap_or('\u{FFFD}'));
+                }
+            }
+            other => out.push(other),
+        }
+        i += 1;
+        run = i;
+        match find_byte(b, i, BACKSLASH) {
+            Some(next) => i = next,
+            None => break,
+        }
+    }
+    if run < b.len() {
+        out.extend_from_slice(&b[run..]);
+    }
+    String::from_utf8(out).unwrap_or_default()
+}
+
+fn hex4(b: &[u8]) -> u16 {
+    let mut v: u16 = 0;
+    for &byte in b.iter().take(4) {
+        let d = match byte {
+            c @ b'0'..=b'9' => c - b'0',
+            c @ b'a'..=b'f' => c - b'a' + 10,
+            c @ b'A'..=b'F' => c - b'A' + 10,
+            _ => return v,
+        };
+        v = (v << 4) | d as u16;
+    }
+    v
+}
+
+fn push_char(out: &mut Vec<u8>, c: char) {
+    let mut buf = [0u8; 4];
+    out.extend_from_slice(c.encode_utf8(&mut buf).as_bytes());
+}
+
+/// 取 `s` 的前 `n` 字节（对齐到字符边界）。
+fn head(s: &str, n: usize) -> &str {
+    if s.len() <= n {
+        return s;
+    }
+    let mut cut = n;
+    while cut > 0 && !s.is_char_boundary(cut) {
+        cut -= 1;
+    }
+    &s[..cut]
+}
+
+/// 取 `s` 的最后 `n` 字节（对齐到字符边界）。
+fn tail(s: &str, n: usize) -> &str {
+    if s.len() <= n {
+        return s;
+    }
+    let mut cut = s.len() - n;
+    while cut < s.len() && !s.is_char_boundary(cut) {
+        cut += 1;
+    }
+    &s[cut..]
+}
+
+/// bench：模拟 fetch_around 的窗口策略，返回实际反转义的字节数。
+#[cfg(feature = "bench")]
+#[no_mangle]
+pub extern "C" fn __bench_window(ptr: i32) -> i32 {
+    let raw = unsafe { grain_pdk::take_abi_string(ptr) };
+    let Ok((_, body_raw)) = raw_body(&raw) else {
+        return -1;
+    };
+    let marker = if body_raw.contains("const playSource") {
+        "const playSource"
+    } else {
+        "episode-list"
+    };
+    let mut size = 256 * 1024;
+    loop {
+        let t = tail(body_raw, size);
+        if t.contains(marker) {
+            return unescape_json(t).len() as i32;
+        }
+        let h = head(body_raw, size);
+        if h.contains(marker) {
+            return unescape_json(h).len() as i32;
+        }
+        if size >= body_raw.len() {
+            return unescape_json(body_raw).len() as i32;
+        }
+        size = (size * 2).min(body_raw.len());
+    }
+}
+
+#[cfg(feature = "bench")]
+#[no_mangle]
+pub extern "C" fn __bench_locate(ptr: i32) -> i32 {
+    let raw = unsafe { grain_pdk::take_abi_string(ptr) };
+    match raw_body(&raw) {
+        Ok((_, b)) => b.len() as i32,
+        Err(_) => -1,
+    }
+}
+
+#[cfg(feature = "bench")]
+#[no_mangle]
+pub extern "C" fn __bench_envelope(ptr: i32) -> i32 {
+    let raw = unsafe { grain_pdk::take_abi_string(ptr) };
+    match raw_body(&raw) {
+        Ok((_, b)) => unescape_json(b).len() as i32,
+        Err(_) => -1,
+    }
+}
+
+#[cfg(feature = "bench")]
+#[no_mangle]
+pub extern "C" fn __bench_pow(ptr: i32) -> i32 {
+    let challenge = unsafe { grain_pdk::take_abi_string(ptr) };
+    match pow::solve(&challenge, 2_000_000) {
+        Some(i) => i as i32,
+        None => -1,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn detail_id_forms() {
+        assert_eq!(
+            detail_id("https://www.dushe3.app/detail/23545.html"),
+            "23545"
+        );
+        assert_eq!(detail_id("/detail/172932.html"), "172932");
+        assert_eq!(detail_id("172932"), "172932");
+        assert_eq!(detail_id(""), "");
+    }
+
+    #[test]
+    fn absolute_joins() {
+        assert_eq!(
+            absolute("/detail/1.html"),
+            format!("{}/detail/1.html", BASE)
+        );
+        assert_eq!(absolute("//cdn.x/a.jpg"), "https://cdn.x/a.jpg");
+        assert_eq!(absolute("https://a/b"), "https://a/b");
+    }
+
+    #[test]
+    fn items_parse() {
+        let html = r#"<div class="module-item">
+            <a href="/detail/23545.html" class="v-item">
+              <div class="v-item-main"><div class="v-item-cover" id="itemCoverImg">
+                <img class="lazy" data-original="https://vf.example/vod_pc_static_dsdy/images/p/logo_placeholder_vertical.png" title="可可影视 kekys.com" id="noneCoverImg">
+                <img class="lazy" data-original="/vod1/cover/a.jpg">
+              </div>
+              <div class="v-item-bottom"><span>更新HD</span></div></div>
+              <div class="v-item-footer"><div class="v-item-title" style="display: none">广告</div>
+                <div class="v-item-title">魔兽</div></div>
+            </a></div><div class="module-item">"#;
+        let items = parse_items(html);
+        assert_eq!(items.len(), 1);
+        assert_eq!(items[0]["title"], "魔兽");
+        assert_eq!(items[0]["update"], "更新HD");
+        assert!(items[0]["cover"]
+            .as_str()
+            .unwrap()
+            .ends_with("/vod1/cover/a.jpg"));
+    }
+
+    #[test]
+    fn detail_parses_title_desc_episodes() {
+        let html = r#"
+        <img data-original="/vod1/cover/m.webp">
+        <div class="detail-title"><strong>𝕜𝕜𝕪𝕤</strong><strong>泥面人</strong><strong>𝕜𝕜𝕪𝕤</strong></div>
+        <div class="detail-desc"><p>简介正文</p></div>
+        <div class="episode-list" style="">
+          <a href="/play/337538-35-3699991.html" class="episode-item"><span>TC</span></a>
+        </div>
+        <div class="episode-list" style="display: none;">
+          <a href="/play/337538-43-2591986.html" class="episode-item"><span>HD</span></a>
+        </div>"#;
+        let d = map_detail(html, "337538");
+        assert_eq!(d["title"], "泥面人");
+        assert_eq!(d["description"], "简介正文");
+        let eps = d["episodes"].as_array().unwrap();
+        assert_eq!(eps.len(), 1);
+        assert_eq!(eps[0]["title"], "TC");
+        assert!(eps[0]["url"]
+            .as_str()
+            .unwrap()
+            .contains("/play/337538-35-3699991.html"));
+    }
+
+    #[test]
+    fn play_source_extracts_m3u8() {
+        let html = r#"function gogogo() {
+            const playSource = {
+                src: "https://cdn.example.com/a/index.m3u8",
+                type: "application/x-mpegURL",
+            };"#;
+        assert_eq!(play_source(html), "https://cdn.example.com/a/index.m3u8");
+        assert!(is_media_url(&play_source(html)));
+    }
+
+    #[test]
+    fn sid_variants_skip_current() {
+        let v = sid_variants("https://www.dushe3.app/play/23545-41-681619.html");
+        assert!(!v.iter().any(|u| u.contains("-41-")));
+        assert!(v.iter().any(|u| u.ends_with("/play/23545-1-681619.html")));
+    }
+
+    #[test]
+    fn search_items_parse() {
+        let html = r#"<a href="/detail/172932.html" class="search-result-item">
+            <div class="search-result-item-ctn"><div class="search-result-item-pic">
+              <img data-original="/vod1/cover/s.jpg"></div>
+              <div class="search-result-item-main" id="vodInfo">
+                <div class="title">斗罗大陆2绝世唐门</div>
+              </div></div></a>"#;
+        let items = parse_search(html);
+        assert_eq!(items.len(), 1);
+        assert_eq!(items[0]["title"], "斗罗大陆2绝世唐门");
+    }
+}

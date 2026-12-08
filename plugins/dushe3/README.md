@@ -1,0 +1,91 @@
+# 毒蛇电影（dushe3.app）—— Rust 版
+
+面向 `https://www.dushe3.app` 的 ABI v0 插件。站点是自定义前端（非 maccms 模板），
+播放器为 xgplayer + HLS。
+
+- package：`dushe3.app`
+- 类型：`movie`，author `grain-engine`，version `v0.2.0`
+
+## 选 Rust 的原因
+
+站点页面体积超出 TS PDK 能力：
+
+| 页面 | 实测大小 |
+| --- | --- |
+| 首页 / 列表 | 80–250 KB |
+| 详情（常规） | 110–130 KB |
+| 详情（大剧集，3680 个播放链接） | 1.05 MB |
+| 播放 | 150 KB – **1.55 MB** |
+
+TS PDK 的接收缓冲上限是 1 MiB（`pdk-as/src/host.ts`），装不下大页面。
+Rust PDK 堆 2 MiB、缓冲自动翻倍，且本插件额外做了窗口解析（见下）。
+
+## 反爬（cdndefend）
+
+站点对除 `/search`、`/rss/*`、`/robots.txt` 外的所有路径返回
+**HTTP 850 + 一段 JS 挑战页**。挑战规则（从挑战页 JS 逆出）：
+
+- 取 40 位 hex 挑战串 `c`，`n = int(c[0], 16)`；
+- 找最小 `i` 使 `SHA1(c + i)` 的第 `n`、`n+1` 字节为 `0xB0, 0x0B`；
+- 解出后写 cookie `cdndefend_js_cookie=<c><i>`，对全站有效；
+- 站点轮换部署时 `c` 变化，旧 cookie 立刻失效。
+
+**v0.2.0 起插件自动求解**：请求收到 850 时，插件从挑战页提取 `c`，
+在 wasm 内跑 SHA-1 工作量证明（`src/pow.rs`），解出后写入线程内 cookie
+并重试一次。实测 5 个真实挑战串命中在 6.2 万~16 万次迭代，
+耗时 **52~136 ms**（wasm 实测，宿主时间预算 30 s）；迭代上限
+`POW_MAX_ITERS = 2_000_000`，跑满约 1.8 s，余量 12 倍。
+
+自动求解依赖两个宿主条件（grain_engine 已具备）：
+
+- 宿主 HTTP 对任意状态码都回传完整正文（850 的挑战页插件才拿得到）；
+- 超时按**时间**判定（epoch interruption）。旧的 fuel 计量（1e8/次）
+  会在求解中途 trap，宿主若仍按 fuel 限制需改用时间预算。
+
+## 手动注入 cookie（兜底）
+
+自动求解失效（站点换算法）时仍可手动注入：
+
+1. 浏览器打开 `https://www.dushe3.app`，等它自动跳转进入正文页；
+2. 开发者工具 → Application → Cookies → 复制 `cdndefend_js_cookie` 的值；
+3. 调用私有导出 `set_cookie(ptr)`，入参是 NUL 结尾字符串，
+   传 `cdndefend_js_cookie=<值>` 或整段 Cookie 头均可（插件会自动抽取该键）；
+   传空串清除。
+
+注入的 cookie 优先于自动求解结果；两者都没有或都失效时，各调用返回
+`plugin` 错误并说明挑战求解失败。
+
+## 实现要点
+
+- **窗口解析**：整页 JSON 反转义 1.4 MB 要 116M fuel（宿主单次预算 1e8）。
+  站点数据位置固定——详情页标题/简介/剧集在页面 **前 5%**，播放页直链在
+  **99%** 处。插件先按 256 KB 窗口在**未反转义**的原始正文里找关键字
+  （`episode-list` / `const playSource`），命中后只反转义该窗口。
+- **自建 HTTP 通道**：绕过 `grain_pdk::http()`（它用 serde 把整个信封建成
+  Value 树，1.5 MB 页面光解包就 70M fuel）。`src/rawhttp.rs` 直接调
+  `grain_http_request`/`grain_event_wait`，从信封尾部倒查 `","headers":` 定位
+  body 结束位置（宿主键序固定为 status → body → headers），只做线性定位。
+- **每步最多一个 HTTP**：所有多请求路径（搜索取 t → 搜索、watch 换线路）
+  都按 `step()` 推进，便于宿主 fuel 计量与超时控制。
+- **列表分块**：`div.module-item` 是兄弟节点，按起始位置切片，不用
+  「同串作起止」的 `blocks()`（会丢掉最后一截）。
+
+## 调用契约
+
+| 调用 | 行为 |
+| --- | --- |
+| `latest(page)` | `page<=1` → `/label/new.html`；否则 `/show/1-----<page>.html`。返回 `[{"title","url","cover","update"}]` |
+| `search(kw)` | 先 GET `/search?k=...` 取隐藏域 `t`，再带 `t` 正式搜索（2 次 HTTP） |
+| `detail(url)` | 入参为 `/detail/<id>.html` 或裸 id。返回 `{"title","cover","description","episodes":[{"title","url"}]}`；剧集只取第一条线路（避免多 sid 重复） |
+| `watch(url)` | 入参 `/play/<id>-<sid>-<nid>.html`。取 `playSource.src`；非 `.m3u8`/`.mp4` 时依次尝试同集其它 sid（1..40） |
+
+## 已知限制
+
+- 站点域名会轮换（`dushe1..5.app`），`BASE` 固定为 `www.dushe3.app`，
+  换域名需改源码并发版。各镜像的挑战 cookie 不通用。
+- 搜索的 `t` 参数与挑战 cookie 无关，但同样会随部署变化；取不到时返回
+  `plugin: search page missing t token`。
+- 剧集只取第一条线路；若主题把特别篇放在前面，会只返回特别篇。
+- 站点广告/水印文字（`𝕜𝕜𝕪𝕤`、`可可影视`）在标题与封面解析里已过滤，
+  新增变体需同步加过滤词。
+- 无缓存；每次调用至少一次 HTTP（搜索两次），遇到 850 挑战会多一次重试。
