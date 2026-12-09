@@ -4,7 +4,7 @@
 行为与 Rust 原版一致（无差异）。
 
 - package：`360zy.com.ts`（沿用历史 package id，保持已安装用户的更新关系）
-- 类型：`bangumi`，author `hualiong`，version `v0.0.2`
+- 类型：`bangumi`，author `hualiong`，version `v0.0.3`
 
 ## 构建
 
