@@ -88,6 +88,10 @@ def main():
     for field, value in (("package", package), ("name", name), ("version", version)):
         if not value:
             raise SystemExit(f"error: plugin metadata missing '{field}' ({args.wasm})")
+    # 清单里的 version 不带前导 v；签名消息也用这个值（见 build_dist.sh），
+    # 因此必须在这里统一，而不是事后改 manifest.json。
+    if version[:1] in ("v", "V"):
+        version = version[1:]
 
     safe = args.plugin.replace("-", "_")
     dist_file = f"plugin_{safe}_{args.impl}.wasm"
