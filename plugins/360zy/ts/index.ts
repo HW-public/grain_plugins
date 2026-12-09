@@ -315,7 +315,9 @@ class DetailTask extends VodFetchTask {
   id: string;
 
   constructor(id: string) {
-    super("&ids=" + urlencode(id));
+    // 站点（2026-12-09 实测）只有 `ids` 而没有 `pg` 时返回空 list，
+    // 带上 `pg=1` 才会按 ids 过滤出目标条目。
+    super("&ids=" + urlencode(id) + "&pg=1");
     this.id = id;
   }
 

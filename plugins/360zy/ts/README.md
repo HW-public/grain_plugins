@@ -26,7 +26,8 @@ bash pdk-as/build.sh plugins/360zy/ts/index.ts plugins/360zy/ts/build/plugin_360
   返回 `[{"title","url","cover","update"}]`，`url` 为 `vod_id` 字符串。
 - **search(kw)**：关键词空白时等价 `latest(1)`（含 `h` 缓存与刷新）；
   否则请求 `&wd={urlencode(kw)}&pg=1`（ABI v0.2 只传 keyword，页码固定 1）。
-- **detail(id)**：请求 `&ids={urlencode(id)}`，同域名故障转移。
+- **detail(id)**：请求 `&ids={urlencode(id)}&pg=1`，同域名故障转移。
+  （站点自 2026-12-09 起，缺少 `pg` 时即便带 `ids` 也返回空 `list`。）
   `title=vod_name`（空则 `vod {id}`），`cover=vod_pic`，
   `description=vod_content`（空则 `vod_blurb`）。
   `episodes` 取 `vod_play_url`：先按 `$$$` 取第一播放源，按 `#` 分集，
