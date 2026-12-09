@@ -92,6 +92,19 @@ Rust PDK 堆 2 MiB、缓冲自动翻倍，且本插件额外做了窗口解析�
 - `detail`/`watch` 的入参无论是完整 URL（可能来自旧域名或别的镜像）还是裸 id，
   都归一成 path 在**当前镜像**上重建，不会把失效域名带进结果。
 
+## 封面地址
+
+页面里的封面是 `/vod1/...` 相对路径，**不能直接拼站点域名**（openresty 403）——
+站点前端在浏览器里把它拼到资源主机 `vres.jzxjlj.com`（备用
+`103.39.111.180:51050`）上。插件按同样规则输出：
+
+- 相对路径 → `https://vres.jzxjlj.com/vod1/...`
+- 绝对地址（vf CDN）→ 原样保留
+- 资源主机不需 cookie，但带同站 Referer 更稳；两个主机都已加进
+  `permissions.net`，覆盖列表/搜索/详情三处。
+
+（2026-12 实测：5 张列表封面 + 1 张详情封面均 HTTP 200 / image\/jpeg。）
+
 ## 已知限制
 - 搜索的 `t` 参数与挑战 cookie 无关，但同样会随部署变化；取不到时返回
   `plugin: search page missing t token`。

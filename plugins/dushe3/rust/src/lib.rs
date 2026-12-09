@@ -59,6 +59,9 @@ plugin_meta! {
             "https://www.dushe8.app:443",
             "https://www.dushe9.app:443",
             "https://www.dushe3.com:443",
+            // 封面/头像所在资源主机（页面相对路径要拼到这里）。
+            "https://vres.jzxjlj.com:443",
+            "https://103.39.111.180:51050",
         ],
         log: true,
     },
@@ -79,9 +82,39 @@ const MIRRORS: [&str; 9] = [
     "https://www.dushe3.com",
 ];
 
+/// 资源主机列表（页面里的 `/vod1/...` 相对路径拼到它上面）。
+///
+/// 站点前端 `resourceDomainChecker` 在**浏览器里**把 `data-original` 的相对
+/// 路径拼到 `vres.jzxjlj.com`（备用 `103.39.111.180:51050`）上——直接拿
+/// `www.dusheN.app/vod1/...` 会被 openresty 403。这两个主机都提供
+/// `/vod1/heartbeat.check`，实测两条都能取到图。
+const RESOURCE_BASES: [&str; 2] = ["https://vres.jzxjlj.com", "https://103.39.111.180:51050"];
+
 /// 从一个已知镜像地址里取出 path 部分；不是本站域名时返回 None。
 fn mirror_prefix(url: &str) -> Option<&str> {
     MIRRORS.iter().find_map(|m| url.strip_prefix(*m))
+}
+
+/// 把站内相对路径补成资源主机上的绝对地址（供宿主预取图片）。
+///
+/// - 已是绝对 `http(s)://`：原样返回（站点偶尔直接给 vf CDN 的绝对地址）；
+/// - 协议相对 `//host/...`：补 `https:`；
+/// - 其余 `/vod1/...`：拼到 [RESOURCE_BASES] 主域名。
+fn resource_url(u: &str) -> String {
+    let u = u.trim();
+    if u.is_empty() {
+        return String::new();
+    }
+    if u.starts_with("http://") || u.starts_with("https://") {
+        return u.to_string();
+    }
+    if let Some(rest) = u.strip_prefix("//") {
+        return format!("https://{}", rest);
+    }
+    if u.starts_with('/') {
+        return format!("{}{}", RESOURCE_BASES[0], u);
+    }
+    format!("{}/{}", RESOURCE_BASES[0], u)
 }
 
 /// 把任意形态的站内地址归一成 path（用于换镜像重建 URL）。
@@ -660,7 +693,7 @@ fn parse_items(html: &str, b: &str) -> Vec<Value> {
         out.push(json!({
             "title": title,
             "url": absolute_in(&href, b),
-            "cover": absolute_in(&cover, b),
+            "cover": resource_url(&cover),
             "update": update,
         }));
     }
@@ -697,7 +730,7 @@ fn parse_search(html: &str, b: &str) -> Vec<Value> {
         out.push(json!({
             "title": title,
             "url": absolute_in(&href, b),
-            "cover": absolute_in(&cover_of(block), b),
+            "cover": resource_url(&cover_of(block)),
             "update": "",
         }));
     }
@@ -769,7 +802,7 @@ fn map_detail(html: &str, id: &str, b: &str) -> Value {
     let title = detail_title(html);
     json!({
         "title": if title.is_empty() { format!("dushe {}", id) } else { title },
-        "cover": absolute_in(&cover_of(html), b),
+        "cover": resource_url(&cover_of(html)),
         "description": detail_desc(html),
         "episodes": detail_episodes(html, b),
     })
@@ -1356,6 +1389,22 @@ mod tests {
             };"#;
         assert_eq!(play_source(html), "https://cdn.example.com/a/index.m3u8");
         assert!(is_media_url(&play_source(html)));
+    }
+
+    #[test]
+    fn covers_use_resource_host() {
+        // 页面里的封面是 /vod1/... 相对路径；直接拼站点域名会 403，
+        // 必须走 vres 资源主机。绝对地址（vf CDN）原样保留。
+        assert_eq!(
+            resource_url("/vod1/vod/cover/a.jpg"),
+            "https://vres.jzxjlj.com/vod1/vod/cover/a.jpg"
+        );
+        assert_eq!(resource_url("//cdn.x/a.jpg"), "https://cdn.x/a.jpg");
+        assert_eq!(
+            resource_url("https://vf.jzxjlj.com/x/a.png"),
+            "https://vf.jzxjlj.com/x/a.png"
+        );
+        assert_eq!(resource_url(""), "");
     }
 
     #[test]
