@@ -41,6 +41,7 @@ plugin_meta! {
     "author": "grain-engine",
     "lang": "zh-cn",
     "webSite": "https://www.dushe3.app",
+    "icon": "https://vf.jzxjlj.com/vod_pc_static_dsdy/images/favicon.ico?ver=2342423",
     "nsfw": false,
     // 实际 import：grain_http_request（含 rawhttp 自建通道）、grain_log；
     // grain_event_wait 是异步桥本体，不属于任何能力。

@@ -24,7 +24,7 @@ export * from "../../../pdk-as/src/index";
 // capabilities 需覆盖模块实际 import 的 grain 能力（PDK 的 export * 让
 // http/log/xpath/crypto 六个 import 全部保留在产物里）。
 setMeta(
-  '{"name":"360资源 (TS)","version":"v0.0.3","type":"bangumi","package":"360zy.com.ts","author":"hualiong","lang":"zh-cn","webSite":"https://360zy.com","nsfw":false,' +
+  '{"name":"360资源 (TS)","version":"v0.0.3","type":"bangumi","package":"360zy.com.ts","author":"hualiong","lang":"zh-cn","webSite":"https://360zy.com","icon":"https://360zy.com/favicon.ico","nsfw":false,' +
     '"abiVersion":1,' +
     '"capabilities":["http","log","xpath","crypto"],' +
     '"permissions":{"net":[' +

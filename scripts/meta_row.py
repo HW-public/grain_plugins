@@ -8,7 +8,9 @@
                         由 scripts/meta_ts.mjs 实例化后取 metadata_json。
 
 输出（单行 TSV）：
-  src_wasm | dist_file | package | name | version | site | impl
+  src_wasm | dist_file | package | name | version | site | impl | icon
+
+icon 取 metadata 的 "icon"（原站图标在线地址），缺失为空串。
 
 site 规则：metadata 里显式 "site" 优先；否则取 webSite 的主机名并去掉
 前导 "www."。这样新增插件无需改任何脚本。
@@ -95,6 +97,7 @@ def main():
 
     safe = args.plugin.replace("-", "_")
     dist_file = f"plugin_{safe}_{args.impl}.wasm"
+    icon = meta.get("icon") or ""
     row = [
         args.wasm,
         dist_file,
@@ -103,6 +106,7 @@ def main():
         version,
         derive_site(meta),
         args.impl,
+        icon,
     ]
     print("\t".join(row))
 

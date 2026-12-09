@@ -142,7 +142,7 @@ fi
 ENTRIES="$TMPDIR_BUILD/entries.tsv"
 : > "$ENTRIES"
 
-while IFS=$'\t' read -r src_wasm file_name package name version site impl; do
+while IFS=$'\t' read -r src_wasm file_name package name version site impl icon; do
     if [ ! -f "$src_wasm" ]; then
         echo "error: missing build artifact: $src_wasm" >&2
         exit 1
@@ -161,8 +161,8 @@ while IFS=$'\t' read -r src_wasm file_name package name version site impl; do
         -out "$TMPDIR_BUILD/signature.bin"
     signature="$(xxd -p "$TMPDIR_BUILD/signature.bin" | tr -d '\n')"
 
-    printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n' \
-        "$package" "$name" "$version" "$file_name" "$sha256" "$signature" "$site" "$impl" >> "$ENTRIES"
+    printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n' \
+        "$package" "$name" "$version" "$file_name" "$sha256" "$signature" "$site" "$impl" "$icon" >> "$ENTRIES"
 
     echo "    $file_name  sha256=$sha256"
 done < "$ROWS"
@@ -181,7 +181,7 @@ with open(entries_path, encoding="utf-8") as fh:
         line = line.rstrip("\n")
         if not line:
             continue
-        package, name, version, file_name, sha256, signature, site, impl = line.split("\t")
+        package, name, version, file_name, sha256, signature, site, impl, icon = line.split("\t")
         if package in seen_packages:
             sys.exit(f"error: duplicate package id in manifest: {package}")
         seen_packages.add(package)
@@ -191,6 +191,7 @@ with open(entries_path, encoding="utf-8") as fh:
             "version": version,
             "site": site,
             "impl": impl,
+            "icon": icon,
             "file": file_name,
             "url": (
                 "https://github.com/HW-public/grain_plugins/releases/download/"

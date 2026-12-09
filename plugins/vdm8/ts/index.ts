@@ -29,7 +29,7 @@ export * from "../../../pdk-as/src/index";
 // （https://www.vdm8.com，默认 443）；播放直链由宿主播放器拉取，不经过
 // 插件 HTTP 能力。capabilities 覆盖 PDK 产物里实际保留的 grain import。
 setMeta(
-  '{"name":"V动漫","version":"v1.0.1","type":"bangumi","package":"vdm8.com","author":"grain-engine","lang":"zh-cn","webSite":"https://www.vdm8.com","nsfw":false,' +
+  '{"name":"V动漫","version":"v1.0.1","type":"bangumi","package":"vdm8.com","author":"grain-engine","lang":"zh-cn","webSite":"https://www.vdm8.com","icon":"https://www.vdm8.com/template/a_0001/images/favicon.png","nsfw":false,' +
     '"abiVersion":1,' +
     '"capabilities":["http","log","xpath","crypto"],' +
     '"permissions":{"net":["https://www.vdm8.com:443"],' +
