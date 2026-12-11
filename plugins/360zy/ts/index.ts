@@ -24,7 +24,7 @@ export * from "../../../pdk-as/src/index";
 // capabilities 需覆盖模块实际 import 的 grain 能力（PDK 的 export * 让
 // http/log/xpath/crypto 六个 import 全部保留在产物里）。
 setMeta(
-  '{"name":"360资源 (TS)","version":"v0.0.3","type":"bangumi","package":"360zy.com.ts","author":"hualiong","lang":"zh-cn","webSite":"https://360zy.com","icon":"https://360zy.com/template/360zy.com/picture/icon_shouluziyuan.png","nsfw":false,' +
+  '{"name":"360资源 (TS)","version":"v0.0.4","type":"bangumi","package":"360zy.com.ts","author":"hualiong","lang":"zh-cn","webSite":"https://360zy.com","icon":"https://360zy.com/template/360zy.com/picture/icon_shouluziyuan.png","nsfw":false,' +
     '"abiVersion":1,' +
     '"capabilities":["http","log","xpath","crypto"],' +
     '"permissions":{"net":[' +
@@ -161,11 +161,21 @@ function mapDetail(v: JsonValue, id: string): string {
   const name = entryStr(entry, "vod_name");
   const title = name.length > 0 ? name : "vod " + id;
 
+  // 统一响应契约：detail 恒带 playlines。360zy 是单播放源，故只有一条线路；
+  // 这样宿主无需判断插件是否有该字段，直接按 playlines 起播/决定是否显示切换。
+  const playlines = JsonValue.ofArray([
+    JsonValue.ofObject(["name", "episodes"], [
+      JsonValue.ofString("默认"),
+      JsonValue.ofArray(episodes),
+    ]),
+  ]);
+
   return (
     '{"title":' + jsonQuote(title) +
     ',"cover":' + jsonQuote(entryStr(entry, "vod_pic")) +
     ',"description":' + jsonQuote(description) +
     ',"episodes":' + stringifyJson(JsonValue.ofArray(episodes)) +
+    ',"playlines":' + stringifyJson(playlines) +
     "}"
   );
 }
