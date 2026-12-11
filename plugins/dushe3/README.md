@@ -4,7 +4,7 @@
 播放器为 xgplayer + HLS。
 
 - package：`dushe3.app`
-- 类型：`movie`，author `grain-engine`，version `v0.3.0`
+- 类型：`movie`，author `grain-engine`，version `v0.4.0`
 
 ## 选 Rust 的原因
 
@@ -76,7 +76,7 @@ Rust PDK 堆 2 MiB、缓冲自动翻倍，且本插件额外做了窗口解析�
 | --- | --- |
 | `latest(page)` | `page<=1` → `/label/new.html`；否则 `/show/1-----<page>.html`。返回 `[{"title","url","cover","update"}]` |
 | `search(kw)` | 先 GET `/search?k=...` 取隐藏域 `t`，再带 `t` 正式搜索（2 次 HTTP） |
-| `detail(url)` | 入参为 `/detail/<id>.html` 或裸 id。返回 `{"title","cover","description","episodes":[{"title","url"}]}`；剧集只取第一条线路（避免多 sid 重复） |
+| `detail(url)` | 入参为 `/detail/<id>.html` 或裸 id。返回 `{"title","cover","description","episodes":[{"title","url"}],"playlines":[{"name","episodes":[{"title","url"}]}]}`。`episodes` 仍是第一条线路（向后兼容老宿主）；`playlines` 是**全部线路**（名称取自线路切换区，与剧集列表按顺序对应） |
 | `watch(url)` | 入参 `/play/<id>-<sid>-<nid>.html`。取 `playSource.src`；非 `.m3u8`/`.mp4` 时依次尝试同集其它 sid（1..40） |
 
 ## 多镜像
@@ -105,10 +105,26 @@ Rust PDK 堆 2 MiB、缓冲自动翻倍，且本插件额外做了窗口解析�
 
 （2026-12 实测：5 张列表封面 + 1 张详情封面均 HTTP 200 / image\/jpeg。）
 
+## 多线路（重要）
+
+站点同一部剧常提供 **20+ 条线路**，每条落在不同 CDN。**第一条线路经常在
+`142.248.x.x:21xxx` 这类高位端口主机上，很多网络（含部分大陆家宽/移动网络）
+对该端口不可达**，表现为「详情正常、一点播放就转圈或失败」。
+
+浏览器播放器会自动切线路所以能播；插件早期只返回第一条，于是出现「浏览器能播、
+插件不能播」。自 `v0.4.0` 起 `detail` 额外返回 `playlines`（全部线路，含线路名），
+宿主可列出线路让用户手动切换，或在首条不可达时按顺序回退。
+
+实测（2026-12，《魔兽》共 43 条线路）：首条 `142.248.99.183:21301` 超时不可达；
+而 `svip.xgplay3.com`、`vip.ffzy-play7.com`、`c1.rrcdnbf2.com`、`hn.bfvvs.com`
+等标准域名线路均 `200 application/vnd.apple.mpegurl`，TS 分片可正常下载。
+
 ## 已知限制
+- `episodes` 只给第一条线路（历史兼容）；要全部线路请读 `playlines`。
+- 个别线路播放页的 `playSource` 不是直链（如分享页），`watch` 会尝试同集其它
+  sid，全部失败时报 `no playable m3u8/mp4 source`。
 - 搜索的 `t` 参数与挑战 cookie 无关，但同样会随部署变化；取不到时返回
   `plugin: search page missing t token`。
-- 剧集只取第一条线路；若主题把特别篇放在前面，会只返回特别篇。
 - 站点广告/水印文字（`𝕜𝕜𝕪𝕤`、`可可影视`）在标题与封面解析里已过滤，
   新增变体需同步加过滤词。
 - 无缓存；每次调用至少一次 HTTP（搜索两次），遇到 850 挑战会多一次重试。

@@ -35,7 +35,7 @@ use serde_json::{json, Value};
 plugin_meta! {
     abiVersion: 1,
     "name": "毒蛇电影",
-    "version": "v0.3.0",
+    "version": "v0.4.0",
     "type": "movie",
     "package": "dushe3.app",
     "author": "grain-engine",
@@ -767,8 +767,8 @@ fn detail_desc(html: &str) -> String {
         .unwrap_or_default()
 }
 
-/// 剧集：按 `div.episode-list` 分线，只取第一个（默认展示线）的全部
-/// `a.episode-item`，避免多线路重复。
+/// 剧集：按 `div.episode-list` 分线，取第一个（默认展示线）的全部
+/// `a.episode-item`，避免多线路重复。多线路通过 `playlines` 单独返回。
 fn detail_episodes(html: &str, b: &str) -> Vec<Value> {
     let Some(lists) = first_block(html, "<div class=\"episode-list\"", "</div>") else {
         return Vec::new();
@@ -799,13 +799,68 @@ fn detail_episodes(html: &str, b: &str) -> Vec<Value> {
     out
 }
 
+/// 全部线路（播放源）。站点详情页把每条线路放在一个
+/// `<div class="episode-list">` 里（第一条可见、其余 `display:none`），
+/// 顺序与线路切换区 `span.source-item-label` 一一对应。
+/// 返回 `[{"name","episodes":[{"title","url"}]}]`。
+///
+/// 动机：不同线路落在不同 CDN，某些线路的主机在部分网络下端口不可达
+/// （实测首条常在 `142.248.x.x:21xxx` 高位端口）。浏览器会自动切线路，
+/// 插件也应把全部线路交给宿主选择，而不是只给第一条。
+fn detail_playlines(html: &str, b: &str) -> Vec<Value> {
+    let names: Vec<String> = blocks(html, "<span class=\"source-item-label\">", "</span>")
+        .into_iter()
+        .map(clean_text)
+        .collect();
+    let lists: Vec<&str> = blocks(html, "<div class=\"episode-list\"", "</div>");
+    let mut out: Vec<Value> = Vec::new();
+    for (i, list) in lists.iter().enumerate() {
+        let mut eps: Vec<Value> = Vec::new();
+        let mut seen: Vec<String> = Vec::new();
+        for item in blocks(list, "<a href=\"", "</a>") {
+            let Some(q) = item.find('"') else { continue };
+            let href = &item[..q];
+            if !href.contains("/play/") {
+                continue;
+            }
+            let url = absolute_in(href, b);
+            if seen.contains(&url) {
+                continue;
+            }
+            let span = first_block(item, "<span>", "</span>")
+                .map(clean_text)
+                .unwrap_or_default();
+            let title = if span.is_empty() {
+                format!("第{}集", eps.len() + 1)
+            } else {
+                span
+            };
+            seen.push(url.clone());
+            eps.push(json!({ "title": title, "url": url }));
+        }
+        if eps.is_empty() {
+            continue;
+        }
+        let name = names
+            .get(i)
+            .filter(|n| !n.is_empty())
+            .cloned()
+            .unwrap_or_else(|| format!("线路{}", i + 1));
+        out.push(json!({ "name": name, "episodes": eps }));
+    }
+    out
+}
+
 fn map_detail(html: &str, id: &str, b: &str) -> Value {
     let title = detail_title(html);
     json!({
         "title": if title.is_empty() { format!("dushe {}", id) } else { title },
         "cover": resource_url(&cover_of(html)),
         "description": detail_desc(html),
+        // episodes 保留第一个线路（向后兼容：老宿主只认这个字段）。
         "episodes": detail_episodes(html, b),
+        // playlines 是全部线路，新宿主可据此让用户切换、或在首条不可达时回退。
+        "playlines": detail_playlines(html, b),
     })
 }
 
@@ -1359,16 +1414,18 @@ mod tests {
 
     #[test]
     fn detail_parses_title_desc_episodes() {
-        let html = r#"
+        let html = r##"
         <img data-original="/vod1/cover/m.webp">
         <div class="detail-title"><strong>𝕜𝕜𝕪𝕤</strong><strong>泥面人</strong><strong>𝕜𝕜𝕪𝕤</strong></div>
         <div class="detail-desc"><p>简介正文</p></div>
+        <a href="#" class="source-item source-item-active"><span class="source-item-label">超清2</span></a>
+        <a href="#" class="source-item"><span class="source-item-label">FF线路</span></a>
         <div class="episode-list" style="">
           <a href="/play/337538-35-3699991.html" class="episode-item"><span>TC</span></a>
         </div>
         <div class="episode-list" style="display: none;">
           <a href="/play/337538-43-2591986.html" class="episode-item"><span>HD</span></a>
-        </div>"#;
+        </div>"##;
         let d = map_detail(html, "337538", "https://www.dushe3.app");
         assert_eq!(d["title"], "泥面人");
         assert_eq!(d["description"], "简介正文");
@@ -1379,6 +1436,16 @@ mod tests {
             .as_str()
             .unwrap()
             .contains("/play/337538-35-3699991.html"));
+        // playlines 返回全部线路，名称与 episode-list 按顺序对应。
+        let lines = d["playlines"].as_array().unwrap();
+        assert_eq!(lines.len(), 2);
+        assert_eq!(lines[0]["name"], "超清2");
+        assert_eq!(lines[1]["name"], "FF线路");
+        assert_eq!(lines[1]["episodes"].as_array().unwrap().len(), 1);
+        assert!(lines[1]["episodes"][0]["url"]
+            .as_str()
+            .unwrap()
+            .contains("/play/337538-43-2591986.html"));
     }
 
     #[test]
