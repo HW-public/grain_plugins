@@ -29,7 +29,7 @@ export * from "../../../pdk-as/src/index";
 // （https://www.vdm8.com，默认 443）；播放直链由宿主播放器拉取，不经过
 // 插件 HTTP 能力。capabilities 覆盖 PDK 产物里实际保留的 grain import。
 setMeta(
-  '{"name":"V动漫","version":"v1.0.1","type":"bangumi","package":"vdm8.com","author":"grain-engine","lang":"zh-cn","webSite":"https://www.vdm8.com","icon":"https://www.vdm8.com/template/a_0001/images/favicon.png","nsfw":false,' +
+  '{"name":"V动漫","version":"v1.1.0","type":"bangumi","package":"vdm8.com","author":"grain-engine","lang":"zh-cn","webSite":"https://www.vdm8.com","icon":"https://www.vdm8.com/template/a_0001/images/favicon.png","nsfw":false,' +
     '"abiVersion":1,' +
     '"capabilities":["http","log","xpath","crypto"],' +
     '"permissions":{"net":["https://www.vdm8.com:443"],' +
@@ -389,9 +389,9 @@ function parseDescription(html: string): string {
   return decodeEntities(tag.substring(start, end)).trim();
 }
 
-/// 扫描全部 /vod/play/id/<slug>/sid/<S>/nid/<N>.html 锚点。
-/// 只取文档中第一个出现的 sid 的全部剧集（同一作品多线路时避免重复）。
-function parseEpisodes(html: string): JsonValue[] {
+/// 扫描全部 /vod/play/id/<slug>/sid/<S>/nid/<N>.html 锚点，只取指定 `wantSid`
+/// 的剧集。`wantSid` 为空时取文档中第一个出现的 sid（保持历史行为）。
+function parseEpisodesForSid(html: string, wantSid: string): JsonValue[] {
   const out: JsonValue[] = [];
   const seen: string[] = [];
   let sid = "";
@@ -416,7 +416,8 @@ function parseEpisodes(html: string): JsonValue[] {
       sid = thisSid;
       haveSid = true;
     }
-    if (thisSid != sid) continue;
+    const target = wantSid.length > 0 ? wantSid : sid;
+    if (thisSid != target) continue;
 
     const abs = absolutize(href);
     if (abs.length == 0) continue;
@@ -450,6 +451,55 @@ function parseEpisodes(html: string): JsonValue[] {
       JsonValue.ofObject(["title", "url"], [
         JsonValue.ofString(title),
         JsonValue.ofString(abs),
+      ]),
+    );
+  }
+  return out;
+}
+
+/// 历史入口：只取第一条线路（`episodes` 字段向后兼容）。
+function parseEpisodes(html: string): JsonValue[] {
+  return parseEpisodesForSid(html, "");
+}
+
+/// 按出现顺序收集全部 sid（去重）。
+function collectSids(html: string): string[] {
+  const out: string[] = [];
+  let pos = 0;
+  while (pos < html.length) {
+    const h = html.indexOf('href="', pos);
+    if (h < 0) break;
+    const vStart = h + 6;
+    const vEnd = html.indexOf('"', vStart);
+    if (vEnd < 0) break;
+    pos = vEnd + 1;
+    const href = html.substring(vStart, vEnd);
+    if (href.indexOf("/vod/play/id/") < 0) continue;
+    const si = href.indexOf("/sid/");
+    if (si < 0) continue;
+    const sidStart = si + 5;
+    const sidEnd = href.indexOf("/", sidStart);
+    if (sidEnd <= sidStart) continue;
+    const thisSid = href.substring(sidStart, sidEnd);
+    let dup = false;
+    for (let k = 0; k < out.length; k++) if (out[k] == thisSid) { dup = true; break; }
+    if (!dup) out.push(thisSid);
+  }
+  return out;
+}
+
+/// 全部线路：`[{"name":"线路N(sid)","episodes":[...]}]`。
+/// vdm8 详情页没有线路名，用 sid 命名；宿主可据此列出线路切换。
+function parsePlayLines(html: string): JsonValue[] {
+  const sids = collectSids(html);
+  const out: JsonValue[] = [];
+  for (let i = 0; i < sids.length; i++) {
+    const eps = parseEpisodesForSid(html, sids[i]);
+    if (eps.length == 0) continue;
+    out.push(
+      JsonValue.ofObject(["name", "episodes"], [
+        JsonValue.ofString("线路" + (i + 1).toString()),
+        JsonValue.ofArray(eps),
       ]),
     );
   }
@@ -606,11 +656,13 @@ class DetailTask extends PageTask {
       log(2, "[vdm8] detail parse failed: " + this.url);
       return this.fail("plugin", "detail page parse failed", this.url);
     }
+    const playlines = parsePlayLines(body);
     return (
       '{"title":' + jsonQuote(title) +
       ',"cover":' + jsonQuote(cover) +
       ',"description":' + jsonQuote(description) +
       ',"episodes":' + stringifyJson(JsonValue.ofArray(episodes)) +
+      ',"playlines":' + stringifyJson(JsonValue.ofArray(playlines)) +
       "}"
     );
   }
