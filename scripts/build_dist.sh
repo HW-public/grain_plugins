@@ -192,12 +192,12 @@ def git(*args):
 
 
 # 版本元数据：tag 决定 distVersion；commit/branch 供历史追溯。
-# plugins-latest 是滚动别名，不是版本号。
+# 只有 v* 是正式版本发布，其他 TAG（本地试构建）不构成可追溯版本。
 commit = git("rev-parse", "HEAD")
 commit_short = commit[:7] if commit else ""
 branch = git("rev-parse", "--abbrev-ref", "HEAD")
 subject = git("log", "-1", "--pretty=%s")
-is_versioned = tag.startswith("v") and tag != "plugins-latest"
+is_versioned = tag.startswith("v")
 
 plugins = []
 seen_packages = set()

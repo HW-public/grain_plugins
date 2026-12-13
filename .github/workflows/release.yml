@@ -1,7 +1,7 @@
 name: Release plugins
 
-# 人工打 v* tag 时生成**不可变历史版本**（版本发布）。
-# 日常推送 main 的滚动更新走 update-plugins.yml（plugins-latest）。
+# 人工打 v* tag 时生成**不可变历史版本**（唯一发布路径）。
+# 推送 main 只更新源码，不产出 Release；发插件版本必须打 tag。
 on:
   push:
     tags: ['v*']

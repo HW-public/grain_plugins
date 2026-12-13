@@ -6,12 +6,11 @@ grain 引擎插件分发仓库：集中托管插件源码，CI 编译为 WebAsse
 宿主侧按以下固定地址拉取清单，校验 sha256 与签名后再安装：
 
 ```
-https://github.com/HW-public/grain_plugins/releases/download/plugins-latest/manifest.json
+https://github.com/HW-public/grain_plugins/releases/latest/download/manifest.json
 ```
 
-推送 `plugins/`、`pdk-as/` 或 `scripts/` 下的源码到 `main` 后，
-`update-plugins.yml` 会自动构建、签名并覆盖发布到 `plugins-latest` Release；
-`release.yml` 仍保留，用于打 `v*` tag 时生成不可变的历史版本。
+发布只有一个入口：在 `main` 上人工打 `v*` tag，`release.yml` 构建、签名并生成**不可变**的
+版本 Release。`releases/latest` 由 GitHub 自动解析到最新的正式版本，宿主无需知道具体版本号。
 
 ## 目录结构
 
@@ -29,8 +28,7 @@ grain_plugins/
 │   └── vdm8/ts/               # V动漫（TS），入口 index.ts
 ├── pdk-as/                    # AssemblyScript PDK（build.sh + src/ + probe/ + selftest/）
 ├── scripts/build_dist.sh      # 构建 → 签名 → 生成 manifest.json
-├── .github/workflows/update-plugins.yml # main 源码推送 → plugins-latest Release
-├── .github/workflows/release.yml        # v* tag → 历史版本 Release
+├── .github/workflows/release.yml        # v* tag → 版本 Release（唯一发布入口）
 ├── target/                    # cargo 产物（不入库）
 └── dist/                      # 构建产物（不入库）
 ```
@@ -128,8 +126,8 @@ Rust 插件按目录自动发现：元数据来自 `plugin_meta!` 写入的 wasm
 | 字段 | 含义 |
 | --- | --- |
 | `schema` | 清单格式版本，当前恒为 `1` |
-| `distVersion` | 本次 dist 的版本标识，等于构建时的 `TAG`（版本发布为 `v*`，滚动发布为 `plugins-latest`） |
-| `versioned` | `true` 表示这是一次不可变版本发布；滚动发布为 `false` |
+| `distVersion` | 本次 dist 的版本标识，等于构建时的 `TAG`（正式发布为 `v*`） |
+| `versioned` | `true` 表示版本发布（`TAG` 以 `v` 开头）；本地试构建为 `false` |
 | `commit` / `commitShort` | 构建时的 git 提交（历史追溯用） |
 | `branch` / `subject` | 构建时的分支名与 HEAD 提交标题 |
 | `generatedAt` | 生成时间，UTC，`YYYY-MM-DDTHH:MM:SSZ` |
@@ -192,7 +190,7 @@ afc918b1 eb5175ae 59ab3ae7 783e843a c7404316 b84dfad0 ad5c0b76 b95c26cb
 3. `package` 必须全局唯一（构建会拒绝重复）。
 4. 本地跑一次 `scripts/build_dist.sh` 确认产物与签名正常；
    产物文件名自动为 `plugin_<slug>_<impl>.wasm`。
-5. 推送 `main` 即滚动更新 `plugins-latest`；需要留不可变历史快照时，在 `main` 上打 `v*` tag（见「版本发布」）。
+5. 在 `main` 上打 `v*` tag 触发发布（见「发布流程」）。
 
 ## 本地构建
 
@@ -223,54 +221,31 @@ bash scripts/build_dist.sh
 
 ## 发布流程
 
-### 日常更新（推荐）
-
-新增或修改插件源码后直接推送 `main`：
-
-```bash
-git push origin main
-```
-
-`.github/workflows/update-plugins.yml` 在 `plugins/`、`pdk-as/`、`scripts/`
-或该工作流自身变化时执行：
-
-1. 检出本仓库；
-2. 安装 Node.js 20 并执行 `cd pdk-as && npm ci`；
-3. 从 secret 写出签名私钥到 runner 临时文件；
-4. 执行 `scripts/build_dist.sh`，自动发现并构建全部插件（当前 Rust 1 + TS 5）；
-5. 将 `dist/*.wasm`、`manifest.json`、`public.hex` 覆盖发布到固定 tag
-   `plugins-latest` 的 Release。
-
-App 始终从这个固定 Release 拉取最新清单和插件；无需维护 `raw/` 目录，
-也无需手工计算 sha256、签名或编辑清单。改插件版本号时修改源码元数据即可，
-App 据此提示更新。
-
-### 版本发布（需历史追溯时）
-
-日常推送只滚动覆盖 `plugins-latest`，不留历史。需要**版本快照 / 发布说明 / 可回溯**时，
-在 `main` 上人工打 `v*` tag：
+发布只有一个入口：在 `main` 上人工打语义化 `v*` tag。
 
 ```bash
 git tag v0.1.0
 git push origin v0.1.0
 ```
 
-`.github/workflows/release.yml` 用相同构建链路创建**不可变**的版本 Release：
+`.github/workflows/release.yml` 构建、签名并创建**不可变**版本 Release：
 
 1. 若同名 Release 已存在直接失败（版本不可变，修正必须打新 tag）；
-2. 构建签名，并校验 `manifest.versioned == true`、`distVersion == tag`；
-3. 自动生成发布说明：与上一个 `v*` tag 之间的提交列表 + 本版插件版本/哈希表；
-4. 发布到该 tag 的 Release，附件为 `dist/*`。
+2. 检出源码、安装依赖、从 secret 写出签名私钥；
+3. 执行 `scripts/build_dist.sh`，构建全部插件（当前 Rust 1 + TS 5）；
+4. 校验 `manifest.versioned == true`、`distVersion == tag`；
+5. 自动生成发布说明：与上一个 `v*` tag 之间的提交列表 + 本版插件版本/哈希表；
+6. 发布到该 tag 的 Release，附件为 `dist/*`。
 
-版本 Release 里 `manifest.json` 的插件 `url` 指向该 tag，因此清单与产物永久对应、
-可随时回溯。`plugins-latest` 与版本 Release 相互独立：前者始终指向最新，后者冻结不变。
+App 从 `releases/latest/download/manifest.json` 拉取最新版本清单，清单里每个插件的
+`url` 指向其所属 tag，因此清单与产物永久对应、可随时回溯。改插件版本号只需修改源码
+元数据再打新 tag，App 据此提示更新。
 
 ### 版本追溯
 
 - 每个版本的提交范围：Releases 页该版本的说明（`## Changes since <上一版本>`）。
 - 每个版本的插件快照：该 Release 的 `manifest.json`（`distVersion`/`commit`/各插件 sha256）。
-- 滚动发布的最新快照：`plugins-latest` 的 `manifest.json`（`versioned: false`，含当前
-  `commit`，可对应到具体提交）。
+- 每个 Release 冻结不变，`releases/latest` 始终指向最新的 `v*` 版本。
 
 ## 配置签名 secret
 
@@ -295,14 +270,14 @@ git push origin v0.1.0
 
 `grain_plugins` is the plugin distribution repository for the grain engine. Plugin sources
 live under `plugins/`, with Rust and TypeScript/AssemblyScript implementations built by the
-same pipeline. All three current artifacts (one Rust, two TS) are compiled to wasm,
+same pipeline. All six current artifacts (one Rust, five TS) are compiled to wasm,
 hashed with SHA-256, signed with Ed25519 over the UTF-8 message
 `{package}|{version}|{sha256}`, and published as GitHub Release assets alongside a
 `manifest.json` (schema 1). Hosts fetch
-`https://github.com/HW-public/grain_plugins/releases/download/plugins-latest/manifest.json`,
+`https://github.com/HW-public/grain_plugins/releases/latest/download/manifest.json`,
 verify the hash and signature against the bundled public key (`keys/public.hex`), and install
-only after verification passes. Pushing plugin source changes to `main` triggers
-`update-plugins.yml`, which rebuilds, signs and overwrites the `plugins-latest` release;
-pushing a `v*` tag additionally creates an immutable historical release. The signing key is
+only after verification passes. Every plugin version is an immutable release created by
+pushing a `v*` tag: `release.yml` rebuilds, signs and publishes it, and release notes list
+the commits since the previous `v*` tag. The signing key is
 provided via the `PLUGIN_SIGNING_KEY` Actions secret. Signatures establish provenance and
 integrity only; plugin capabilities remain constrained by the host sandbox.
