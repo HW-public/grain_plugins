@@ -23,6 +23,9 @@ grain_plugins/
 ├── plugins/                   # 插件目录：一个插件一个目录，语言是实现子目录
 │   ├── 360zy/ts/              # 360资源（TS），入口 index.ts
 │   ├── dushe3/rust/           # 毒蛇电影（Rust），Cargo.toml + src/lib.rs
+│   ├── kankanya/ts/           # 看看鸭（TS），入口 index.ts
+│   ├── monkey/ts/             # 猴影工坊（TS），入口 index.ts
+│   ├── qqys/ts/               # 千千影视（TS），入口 index.ts
 │   └── vdm8/ts/               # V动漫（TS），入口 index.ts
 ├── pdk-as/                    # AssemblyScript PDK（build.sh + src/ + probe/ + selftest/）
 ├── scripts/build_dist.sh      # 构建 → 签名 → 生成 manifest.json
@@ -40,7 +43,7 @@ TS 插件不依赖 `grain_engine` 仓库，PDK 就在本仓库的 `pdk-as/`。
 
 ## TypeScript / AssemblyScript 插件
 
-仓库内置一套面向 ABI v0.2 的 AssemblyScript PDK 与两个 TS 插件：
+仓库内置一套面向 ABI v0.2 的 AssemblyScript PDK 与五个 TS 插件：
 
 ```
 grain_plugins/
@@ -53,6 +56,9 @@ grain_plugins/
 │   └── README.md              # PDK 用法、模块表、ABI 约定
 └── plugins/
     ├── 360zy/ts/              # 360资源（TS），入口 index.ts
+    ├── kankanya/ts/           # 看看鸭（TS），入口 index.ts
+    ├── monkey/ts/             # 猴影工坊（TS），入口 index.ts
+    ├── qqys/ts/               # 千千影视（TS），入口 index.ts
     └── vdm8/ts/               # V动漫（TS），入口 index.ts
 ```
 
@@ -67,9 +73,12 @@ cd pdk-as && npm ci
 
 | 实现 | package | name | version | wasm 文件 |
 | --- | --- | --- | --- | --- |
-| Rust | `dushe3.app` | 毒蛇电影 | v0.3.0 | `plugin_dushe3_rust.wasm` |
-| TS | `360zy.com.ts` | 360资源 (TS) | v0.0.2 | `plugin_360zy_ts.wasm` |
-| TS | `vdm8.com` | V动漫 | v1.0.1 | `plugin_vdm8_ts.wasm` |
+| Rust | `dushe3.app` | 毒蛇电影 | v0.4.0 | `plugin_dushe3_rust.wasm` |
+| TS | `360zy.com.ts` | 360资源 (TS) | v0.0.4 | `plugin_360zy_ts.wasm` |
+| TS | `kankanya.me` | 看看鸭 | v0.1.0 | `plugin_kankanya_ts.wasm` |
+| TS | `monkey-flix.com` | 猴影工坊 | v0.1.0 | `plugin_monkey_ts.wasm` |
+| TS | `qqys01.com` | 千千影视 | v0.1.0 | `plugin_qqys_ts.wasm` |
+| TS | `vdm8.com` | V动漫 | v1.1.0 | `plugin_vdm8_ts.wasm` |
 
 `360zy.com.ts` 保留 `.ts` 后缀作为 package id，避免已安装该包的用户失去更新关系。
 
@@ -104,7 +113,7 @@ Rust 插件按目录自动发现：元数据来自 `plugin_meta!` 写入的 wasm
     {
       "package": "360zy.com.ts",
       "name": "360资源 (TS)",
-      "version": "v0.0.2",
+      "version": "v0.0.4",
       "site": "360zy.com",
       "impl": "ts",
       "file": "plugin_360zy_ts.wasm",
@@ -149,7 +158,7 @@ Rust 插件按目录自动发现：元数据来自 `plugin_meta!` 写入的 wasm
 例如：
 
 ```
-360zy.com.ts|v0.0.2|4f2c...（wasm 的 sha256 小写 hex）
+360zy.com.ts|v0.0.4|4f2c...（wasm 的 sha256 小写 hex）
 ```
 
 宿主校验步骤：下载 wasm → 计算 sha256 → 比对清单 → 用公钥验证
@@ -199,7 +208,7 @@ TAG=v0.1.0-local \
 bash scripts/build_dist.sh
 ```
 
-产物写入 `dist/`：Rust 1 + TS 2（dushe3 / 360zy / vdm8）共三个 wasm、
+产物写入 `dist/`：Rust 1 + TS 5（dushe3 / 360zy / kankanya / monkey / qqys / vdm8）共六个 wasm、
 `manifest.json`、`public.hex`。`dist/` 每次构建前清空。
 打包前会运行两个探针，失败即阻断发布：
 
@@ -228,7 +237,7 @@ git push origin main
 1. 检出本仓库；
 2. 安装 Node.js 20 并执行 `cd pdk-as && npm ci`；
 3. 从 secret 写出签名私钥到 runner 临时文件；
-4. 执行 `scripts/build_dist.sh`，自动发现并构建全部 TS 插件（当前 2 个）；
+4. 执行 `scripts/build_dist.sh`，自动发现并构建全部插件（当前 Rust 1 + TS 5）；
 5. 将 `dist/*.wasm`、`manifest.json`、`public.hex` 覆盖发布到固定 tag
    `plugins-latest` 的 Release。
 
