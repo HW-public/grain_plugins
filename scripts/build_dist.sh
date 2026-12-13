@@ -167,12 +167,37 @@ while IFS=$'\t' read -r src_wasm file_name package name version site impl icon; 
     echo "    $file_name  sha256=$sha256"
 done < "$ROWS"
 
-"$PYTHON" - "$ENTRIES" "$TAG" "$DIST/manifest.json" <<'PY'
+"$PYTHON" - "$ENTRIES" "$TAG" "$DIST/manifest.json" "$ROOT" <<'PY'
 import datetime
 import json
+import os
+import subprocess
 import sys
 
-entries_path, tag, out_path = sys.argv[1], sys.argv[2], sys.argv[3]
+entries_path, tag, out_path, repo = sys.argv[1], sys.argv[2], sys.argv[3], sys.argv[4]
+
+
+def git(*args):
+    # 强制 git 以 UTF-8 输出（Windows 默认按控制台代码页，提交信息会乱码）。
+    env = dict(os.environ, LC_ALL="C.UTF-8", LANG="C.UTF-8")
+    try:
+        out = subprocess.run(
+            ["git", "-C", repo, "-c", "i18n.logOutputEncoding=UTF-8", *args],
+            capture_output=True, text=True, encoding="utf-8", errors="replace",
+            check=True, env=env,
+        )
+        return out.stdout.strip()
+    except Exception:
+        return ""
+
+
+# 版本元数据：tag 决定 distVersion；commit/branch 供历史追溯。
+# plugins-latest 是滚动别名，不是版本号。
+commit = git("rev-parse", "HEAD")
+commit_short = commit[:7] if commit else ""
+branch = git("rev-parse", "--abbrev-ref", "HEAD")
+subject = git("log", "-1", "--pretty=%s")
+is_versioned = tag.startswith("v") and tag != "plugins-latest"
 
 plugins = []
 seen_packages = set()
@@ -203,6 +228,12 @@ with open(entries_path, encoding="utf-8") as fh:
 
 manifest = {
     "schema": 1,
+    "distVersion": tag,
+    "versioned": is_versioned,
+    "commit": commit,
+    "commitShort": commit_short,
+    "branch": branch,
+    "subject": subject,
     "generatedAt": datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
     "plugins": plugins,
 }

@@ -93,6 +93,12 @@ Rust 插件按目录自动发现：元数据来自 `plugin_meta!` 写入的 wasm
 ```json
 {
   "schema": 1,
+  "distVersion": "v0.1.0",
+  "versioned": true,
+  "commit": "<40 位 commit sha>",
+  "commitShort": "<7 位短 sha>",
+  "branch": "main",
+  "subject": "<生成时的 HEAD 提交标题>",
   "generatedAt": "2026-11-19T08:30:00Z",
   "plugins": [
     {
@@ -113,6 +119,10 @@ Rust 插件按目录自动发现：元数据来自 `plugin_meta!` 写入的 wasm
 | 字段 | 含义 |
 | --- | --- |
 | `schema` | 清单格式版本，当前恒为 `1` |
+| `distVersion` | 本次 dist 的版本标识，等于构建时的 `TAG`（版本发布为 `v*`，滚动发布为 `plugins-latest`） |
+| `versioned` | `true` 表示这是一次不可变版本发布；滚动发布为 `false` |
+| `commit` / `commitShort` | 构建时的 git 提交（历史追溯用） |
+| `branch` / `subject` | 构建时的分支名与 HEAD 提交标题 |
 | `generatedAt` | 生成时间，UTC，`YYYY-MM-DDTHH:MM:SSZ` |
 | `package` | 插件包名，与源码 `setMeta` 的 `package` 一致 |
 | `name` | 展示名 |
@@ -121,6 +131,9 @@ Rust 插件按目录自动发现：元数据来自 `plugin_meta!` 写入的 wasm
 | `url` | Release 下载地址（`.../releases/download/<TAG>/<file>`） |
 | `sha256` | wasm 文件的 SHA-256，小写 hex |
 | `signature` | 对签名消息的 Ed25519 签名，小写 hex（64 字节） |
+
+`distVersion`/`versioned`/`commit` 等新增字段只供展示与排障；宿主只用
+`plugins[]` 里的字段判更新和验签，旧宿主读到多余字段会自动忽略。
 
 ## 签名规则
 
@@ -170,7 +183,7 @@ afc918b1 eb5175ae 59ab3ae7 783e843a c7404316 b84dfad0 ad5c0b76 b95c26cb
 3. `package` 必须全局唯一（构建会拒绝重复）。
 4. 本地跑一次 `scripts/build_dist.sh` 确认产物与签名正常；
    产物文件名自动为 `plugin_<slug>_<impl>.wasm`。
-5. 推送 `main` 即更新 `plugins-latest`；需要留历史快照时再按发布流程打 `v*` tag。
+5. 推送 `main` 即滚动更新 `plugins-latest`；需要留不可变历史快照时，在 `main` 上打 `v*` tag（见「版本发布」）。
 
 ## 本地构建
 
@@ -223,17 +236,32 @@ App 始终从这个固定 Release 拉取最新清单和插件；无需维护 `ra
 也无需手工计算 sha256、签名或编辑清单。改插件版本号时修改源码元数据即可，
 App 据此提示更新。
 
-### 历史版本
+### 版本发布（需历史追溯时）
 
-需要不可变的历史快照时再打 tag：
+日常推送只滚动覆盖 `plugins-latest`，不留历史。需要**版本快照 / 发布说明 / 可回溯**时，
+在 `main` 上人工打 `v*` tag：
 
 ```bash
 git tag v0.1.0
 git push origin v0.1.0
 ```
 
-`.github/workflows/release.yml` 会用相同构建链路创建该 tag 的 Release；
-manifest 中的插件下载 URL 指向对应 tag。
+`.github/workflows/release.yml` 用相同构建链路创建**不可变**的版本 Release：
+
+1. 若同名 Release 已存在直接失败（版本不可变，修正必须打新 tag）；
+2. 构建签名，并校验 `manifest.versioned == true`、`distVersion == tag`；
+3. 自动生成发布说明：与上一个 `v*` tag 之间的提交列表 + 本版插件版本/哈希表；
+4. 发布到该 tag 的 Release，附件为 `dist/*`。
+
+版本 Release 里 `manifest.json` 的插件 `url` 指向该 tag，因此清单与产物永久对应、
+可随时回溯。`plugins-latest` 与版本 Release 相互独立：前者始终指向最新，后者冻结不变。
+
+### 版本追溯
+
+- 每个版本的提交范围：Releases 页该版本的说明（`## Changes since <上一版本>`）。
+- 每个版本的插件快照：该 Release 的 `manifest.json`（`distVersion`/`commit`/各插件 sha256）。
+- 滚动发布的最新快照：`plugins-latest` 的 `manifest.json`（`versioned: false`，含当前
+  `commit`，可对应到具体提交）。
 
 ## 配置签名 secret
 

@@ -1,5 +1,7 @@
 name: Release plugins
 
+# 人工打 v* tag 时生成**不可变历史版本**（版本发布）。
+# 日常推送 main 的滚动更新走 update-plugins.yml（plugins-latest）。
 on:
   push:
     tags: ['v*']
@@ -17,6 +19,18 @@ jobs:
     steps:
       - name: Checkout
         uses: actions/checkout@v4
+        with:
+          fetch-depth: 0 # 版本说明需要完整历史
+
+      # 版本不可变：同名 Release 已存在时直接失败，修正版本必须打新 tag。
+      - name: Guard against re-releasing an existing tag
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if gh release view "${{ github.ref_name }}" >/dev/null 2>&1; then
+            echo "error: release ${{ github.ref_name }} already exists; versioned releases are immutable. Bump the tag instead." >&2
+            exit 1
+          fi
 
       # Rust 插件通过 ../../../../grain_engine/pdk/rust/crates/pdk 引用 PDK。
       - name: Checkout grain_engine (Rust PDK sources)
@@ -52,7 +66,49 @@ jobs:
       - name: Build and sign dist
         run: TAG="${{ github.ref_name }}" PLUGIN_SIGNING_KEY="$RUNNER_TEMP/plugin-signing.pem" bash scripts/build_dist.sh
 
-      - name: Publish release
+      # 发布前确认清单确实标成版本发布，防止 tag 与脚本行为脱节。
+      - name: Verify manifest is versioned
+        run: |
+          TAG="${{ github.ref_name }}" python3 - <<'PY'
+          import json, os
+          m = json.load(open("dist/manifest.json", encoding="utf-8"))
+          assert m.get("versioned") is True, "manifest.versioned must be true for a v* release"
+          assert m.get("distVersion") == os.environ["TAG"], m.get("distVersion")
+          print("manifest ok:", m["distVersion"], "commit", m.get("commitShort"), "plugins", len(m["plugins"]))
+          PY
+
+      # 版本说明：上一个历史 tag 到本 tag 的提交 + 本版插件版本/哈希表。
+      - name: Compose release notes
+        run: |
+          PREV="$(git tag --list 'v*' --sort=-v:refname | grep -vx "${{ github.ref_name }}" | head -n1 || true)"
+          # 优先比对上一版本 tag；首个版本则取本 tag 最近 30 条提交。
+          RANGE_ARGS="-n 30 ${{ github.ref_name }}"
+          if [ -n "$PREV" ]; then
+            RANGE_ARGS="$PREV..${{ github.ref_name }}"
+            echo "## Changes since $PREV" > "$RUNNER_TEMP/notes.md"
+          else
+            echo "## Initial versioned release" > "$RUNNER_TEMP/notes.md"
+          fi
+          git log --no-merges --pretty='- %s (`%h`)' $RANGE_ARGS >> "$RUNNER_TEMP/notes.md"
+          python3 - >> "$RUNNER_TEMP/notes.md" <<'PY'
+          import json
+          m = json.load(open("dist/manifest.json", encoding="utf-8"))
+          print()
+          print("## Plugins in this release")
+          print()
+          print("| package | name | version | impl | sha256 |")
+          print("| --- | --- | --- | --- | --- |")
+          for p in m["plugins"]:
+              print(f"| `{p['package']}` | {p['name']} | {p['version']} | {p['impl']} | `{p['sha256'][:16]}` |")
+          print()
+          print(f"_dist `{m['distVersion']}` - commit `{m.get('commitShort','')}`_")
+          PY
+          cat "$RUNNER_TEMP/notes.md"
+
+      - name: Publish versioned release
         env:
           GH_TOKEN: ${{ github.token }}
-        run: gh release create "${{ github.ref_name }}" dist/* --title "${{ github.ref_name }}" --notes "Plugin release ${{ github.ref_name }}"
+        run: |
+          gh release create "${{ github.ref_name }}" dist/* \
+            --title "${{ github.ref_name }}" \
+            --notes-file "$RUNNER_TEMP/notes.md"
