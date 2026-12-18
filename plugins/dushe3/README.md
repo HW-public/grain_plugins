@@ -4,7 +4,7 @@
 播放器为 xgplayer + HLS。
 
 - package：`dushe3.app`
-- 类型：`movie`，author `grain-engine`，version `v0.4.0`
+- 类型：`movie`，author `grain-engine`，version `v0.4.1`
 
 ## 选 Rust 的原因
 
@@ -77,7 +77,7 @@ Rust PDK 堆 2 MiB、缓冲自动翻倍，且本插件额外做了窗口解析�
 | `latest(page)` | `page<=1` → `/label/new.html`；否则 `/show/1-----<page>.html`。返回 `[{"title","url","cover","update"}]` |
 | `search(kw)` | 先 GET `/search?k=...` 取隐藏域 `t`，再带 `t` 正式搜索（2 次 HTTP） |
 | `detail(url)` | 入参为 `/detail/<id>.html` 或裸 id。返回 `{"title","cover","description","episodes":[{"title","url"}],"playlines":[{"name","episodes":[{"title","url"}]}]}`。`episodes` 仍是第一条线路（向后兼容老宿主）；`playlines` 是**全部线路**（名称取自线路切换区，与剧集列表按顺序对应） |
-| `watch(url)` | 入参 `/play/<id>-<sid>-<nid>.html`。取 `playSource.src`；非 `.m3u8`/`.mp4` 时依次尝试同集其它 sid（1..40） |
+| `watch(url)` | 入参 `/play/<id>-<sid>-<nid>.html`。取 `playSource.src`；为空或非 `.m3u8`/`.mp4` 时，从播放页/详情页的 `episode-list` 里按 `data-index` 取同集其它线路（按页面线路顺序，最多 12 条）逐个尝试 |
 
 ## 多镜像
 
@@ -121,8 +121,10 @@ Rust PDK 堆 2 MiB、缓冲自动翻倍，且本插件额外做了窗口解析�
 
 ## 已知限制
 - `episodes` 只给第一条线路（历史兼容）；要全部线路请读 `playlines`。
-- 个别线路播放页的 `playSource` 不是直链（如分享页），`watch` 会尝试同集其它
-  sid，全部失败时报 `no playable m3u8/mp4 source`。
+- 部分线路（实测 4K 线，sid=35）播放页的 `playSource.src` 为空；`watch` 会从
+  `episode-list` 里按 `data-index` 取同集其它线路（站点各线路 nid 按线路绑定，
+  不能靠「同 nid 换 sid」猜）逐个尝试，全部失败时报
+  `no playable m3u8/mp4 source`。
 - 搜索的 `t` 参数与挑战 cookie 无关，但同样会随部署变化；取不到时返回
   `plugin: search page missing t token`。
 - 站点广告/水印文字（`𝕜𝕜𝕪𝕤`、`可可影视`）在标题与封面解析里已过滤，

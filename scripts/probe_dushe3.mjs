@@ -211,6 +211,42 @@ if (watch.error) throw new Error(`watch error: ${watch.error}`);
 const w = JSON.parse(watch.result);
 if (w.url !== 'https://cdn.example.test/v/index.m3u8') throw new Error(`bad stream: ${w.url}`);
 
+// 2b) 当前线路 playSource 为空（4K 线的真实形态）：应从同一页面的
+//     episode-list 里取同集其它线路（按 data-index 匹配）并回退成功，
+//     而不是拿旧「同 nid 猜 sid」去撞空页。
+const EMPTY_PLAY_PAGE =
+  '<!DOCTYPE html><html><body>' +
+  '<div class="episode-list-box-main">' +
+  '<div class="episode-list" style="">' +
+  '<a href="/play/172932-35-15484.html" class="episode-item episode-item-active" data-index="1"><span>TC</span></a>' +
+  '</div>' +
+  '<div class="episode-list" style="display:none">' +
+  '<a href="/play/172932-4-99991.html" class="episode-item" data-index="1"><span>TC中</span></a>' +
+  '</div></div>' +
+  '<script>const playSource = { src: "", type: "application/x-mpegURL" };</script>' +
+  '</body></html>';
+const ALT_PLAY_PAGE =
+  '<!DOCTYPE html><html><body>' +
+  '<script>const playSource = { src: "https://cdn.example.test/alt/index.m3u8", type: "application/x-mpegURL" };</script>' +
+  '</body></html>';
+const watchFallback = await runScenario({
+  fn: 'watch',
+  input: 'https://www.dushe3.app/play/172932-35-15484.html',
+  responder: (url) => {
+    if (warmUrl(url)) return envelope(200, '<html>warm</html>');
+    if (url.endsWith('/play/172932-4-99991.html')) return envelope(200, ALT_PLAY_PAGE);
+    return envelope(200, EMPTY_PLAY_PAGE);
+  },
+});
+if (watchFallback.error) throw new Error(`watch fallback error: ${watchFallback.error}`);
+const wf = JSON.parse(watchFallback.result);
+if (wf.url !== 'https://cdn.example.test/alt/index.m3u8') {
+  throw new Error(`watch fallback picked wrong stream: ${wf.url}`);
+}
+if (watchFallback.steps > 5) {
+  throw new Error(`watch fallback used ${watchFallback.steps} steps; expected page+list+alt`);
+}
+
 // 3) 列表页：标题/封面/更新状态。
 const latest = await runScenario({
   fn: 'latest',
@@ -311,7 +347,8 @@ if (JSON.parse(detailSolved.result).episodes.length !== 40) {
 
 console.log(
   `dushe3 probe ok: detail=${detail.steps} steps/${episodes.length} eps; ` +
-    `watch=${watch.steps} steps; latest=${items.length} items; search=${s.length} items/2 reqs; ` +
+    `watch=${watch.steps} steps; watch-fallback=${watchFallback.steps} steps; ` +
+    `latest=${items.length} items; search=${s.length} items/2 reqs; ` +
     `challenge auto-solved (fetch+fetch_around, cookie ${EXPECT_COOKIE.slice(-8)}); ` +
     `unsolvable challenge errors cleanly; max 1 HTTP per step; peak envelope ${detail.peakEnvelope} B`,
 );

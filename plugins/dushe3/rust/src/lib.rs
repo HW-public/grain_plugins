@@ -35,7 +35,7 @@ use serde_json::{json, Value};
 plugin_meta! {
     abiVersion: 1,
     "name": "毒蛇电影",
-    "version": "v0.4.0",
+    "version": "v0.4.1",
     "type": "movie",
     "package": "dushe3.app",
     "author": "grain-engine",
@@ -892,29 +892,80 @@ fn is_media_url(u: &str) -> bool {
     lower.contains(".m3u8") || lower.contains(".mp4")
 }
 
-/// 播放页里除当前集之外的其它线路（同一集 nid 的 sid 变体）：
-/// 依次切换 sid 1..=40 找一个能给出 m3u8 直链的线路。入参是站内 path。
-fn sid_variants(path: &str) -> Vec<String> {
-    // 兼容旧调用方传入完整 URL。
-    // /play/<id>-<sid>-<nid>.html
-    let path = path_of(path).unwrap_or_else(|| path.to_string());
-    let Some(rest) = path.strip_prefix("/play/") else {
+/// 同集其它线路的播放页 path（按页面线路顺序），不含当前线路。
+///
+/// 站点各线路的 `nid` 按「线路 + 剧集」绑定，不存在「同 nid 换 sid」的
+/// 规则；真实线路清单只在播放页/详情页的 `div.episode-list` 里：一个列表
+/// 对应一条线路，列表内 `a.episode-item` 的 `data-index` 标识同一集
+/// （站点自己的切线路脚本也按 `episode-item-active` 的 data-index 匹配）。
+fn alt_line_paths(html: &str, cur_path: &str) -> Vec<String> {
+    let cur = path_of(cur_path).unwrap_or_else(|| cur_path.to_string());
+    struct Item {
+        href: String,
+        idx: String,
+        active: bool,
+    }
+    let mut lines: Vec<Vec<Item>> = Vec::new();
+    for list in blocks(html, "<div class=\"episode-list\"", "</div>") {
+        let mut items: Vec<Item> = Vec::new();
+        let bytes = list.as_bytes();
+        let mut pos = 0;
+        while let Some(i) = find_bytes(bytes, b"<a ", pos) {
+            let rest = &list[i..];
+            let Some(gt) = rest.find('>') else { break };
+            let tag = &rest[..gt];
+            pos = i + gt + 1;
+            let href = path_of(&attr(tag, "href")).unwrap_or_default();
+            if !href.starts_with("/play/") {
+                continue;
+            }
+            let di = attr(tag, "data-index");
+            let idx = if di.is_empty() {
+                (items.len() + 1).to_string()
+            } else {
+                di
+            };
+            let active = tag.contains("episode-item-active");
+            items.push(Item { href, idx, active });
+        }
+        if !items.is_empty() {
+            lines.push(items);
+        }
+    }
+    let target = lines
+        .iter()
+        .flat_map(|items| items.iter())
+        .find(|it| it.href == cur)
+        .map(|it| it.idx.clone())
+        .or_else(|| {
+            lines
+                .iter()
+                .flat_map(|items| items.iter())
+                .find(|it| it.active)
+                .map(|it| it.idx.clone())
+        });
+    let Some(target) = target else {
         return Vec::new();
     };
-    let parts: Vec<&str> = rest.trim_end_matches(".html").split('-').collect();
-    if parts.len() != 3 {
-        return Vec::new();
-    }
-    let (id, nid) = (parts[0], parts[2]);
-    let cur: i32 = parts[1].parse().unwrap_or(-1);
-    let mut out = Vec::new();
-    for sid in 1..=40 {
-        if sid == cur {
-            continue;
+    let mut out: Vec<String> = Vec::new();
+    for items in &lines {
+        for it in items {
+            if it.idx == target && it.href != cur && !out.contains(&it.href) {
+                out.push(it.href.clone());
+            }
         }
-        out.push(format!("/play/{}-{}-{}.html", id, sid, nid));
     }
     out
+}
+
+/// 从播放页 path 取所属条目 id：`/play/<id>-<sid>-<nid>.html` → id。
+fn play_detail_id(path: &str) -> Option<String> {
+    let rest = path.strip_prefix("/play/")?;
+    let id = rest.split('-').next().unwrap_or("");
+    if id.is_empty() || !id.chars().all(|c| c.is_ascii_digit()) {
+        return None;
+    }
+    Some(id.to_string())
 }
 
 // ---------------------------------------------------------------------------
@@ -998,10 +1049,8 @@ async fn do_watch(url: &str) -> Result<Value> {
         ));
     }
     // 入参可能来自旧镜像或旧域名，统一按 path 重建在当前镜像上。
-    let variants = sid_variants(&path);
     with_mirror("watch", |b| {
         let path = path.clone();
-        let variants = variants.clone();
         async move {
             let target = format!("{}{}", b, path);
             // 当前页优先。每次 step 只发一个 HTTP，避免烧穿 fuel。
@@ -1012,8 +1061,24 @@ async fn do_watch(url: &str) -> Result<Value> {
                 return Ok(result(&direct));
             }
 
-            // 当前线路不是直链（分享页/预告片），依次尝试同集的其它 sid。
-            for cand in variants {
+            // 当前线路的 playSource 为空（如 4K 线）。线路列表在页首，
+            // 而上面只反转义了尾部 playSource 窗口，需按 episode-list
+            // 关键字再取一次页首窗口。
+            let full = match fetch_around(&target, "watch", "episode-list").await {
+                Ok(page) => page,
+                Err(_) => html.clone(),
+            };
+            let mut cands = alt_line_paths(&full, &path);
+            if cands.is_empty() {
+                if let Some(id) = play_detail_id(&path) {
+                    let detail_url = format!("{}/detail/{}.html", b, id);
+                    if let Ok(page) = fetch_around(&detail_url, "watch", "episode-list").await {
+                        cands = alt_line_paths(&page, &path);
+                    }
+                }
+            }
+            cands.truncate(12);
+            for cand in cands {
                 let src = match fetch(&format!("{}{}", b, cand), "watch").await {
                     Ok(page) => play_source(&page),
                     Err(_) => continue,
@@ -1476,24 +1541,51 @@ mod tests {
     }
 
     #[test]
-    fn sid_variants_skip_current() {
-        let v = sid_variants("https://www.dushe3.app/play/23545-41-681619.html");
-        assert!(!v.iter().any(|u| u.contains("-41-")));
-        assert!(v.iter().any(|u| u.ends_with("/play/23545-1-681619.html")));
-        // 返回 path，换镜像时直接拼当前 base。
-        assert!(v.iter().all(|u| u.starts_with("/play/")));
+    fn alt_line_paths_pick_same_episode_by_data_index() {
+        let html = r#"
+        <div class="episode-list" style="">
+          <a href="/play/122745-41-8197811.html" class="episode-item" data-index="1"><span>1</span></a>
+          <a href="/play/122745-41-8197812.html" class="episode-item episode-item-active" data-index="2"><span>2</span></a>
+        </div>
+        <div class="episode-list" style="display:none">
+          <a href="/play/122745-35-8203853.html" class="episode-item" data-index="1"><span>1</span></a>
+          <a href="/play/122745-35-8203854.html" class="episode-item" data-index="2"><span>2</span></a>
+        </div>
+        <div class="episode-list" style="display:none">
+          <a href="/play/122745-27-750385.html" class="episode-item" data-index="1"><span>1</span></a>
+        </div>"#;
+        let v = alt_line_paths(html, "/play/122745-41-8197812.html");
+        assert_eq!(v, vec!["/play/122745-35-8203854.html"]);
+        // 入参是完整 URL 或旧镜像域名也能匹配。
+        let v = alt_line_paths(html, "https://www.dushe1.app/play/122745-41-8197812.html");
+        assert_eq!(v, vec!["/play/122745-35-8203854.html"]);
     }
 
     #[test]
-    fn sid_variants_accept_any_mirror_or_path() {
-        for input in [
-            "https://www.dushe1.app/play/9-2-3.html",
-            "https://www.dushe5.app/play/9-2-3.html",
-            "/play/9-2-3.html",
-        ] {
-            let v = sid_variants(input);
-            assert!(v.iter().any(|u| u == "/play/9-1-3.html"), "input={input}");
-        }
+    fn alt_line_paths_single_episode_lists() {
+        // 单集剧：每条线路的列表只有 1 项，data-index 都是 1。
+        let html = r#"
+        <div class="episode-list" style="">
+          <a href="/play/337521-35-3699976.html" class="episode-item episode-item-active" data-index="1"><span>TC</span></a>
+        </div>
+        <div class="episode-list" style="display:none">
+          <a href="/play/337521-4-2131948.html" class="episode-item" data-index="1"><span>TC中</span></a>
+        </div>"#;
+        let v = alt_line_paths(html, "/play/337521-35-3699976.html");
+        assert_eq!(v, vec!["/play/337521-4-2131948.html"]);
+        // 当前页不在列表里时按激活项兜底。
+        let v = alt_line_paths(html, "/play/999-1-1.html");
+        assert_eq!(v.len(), 2);
+        assert!(v.contains(&"/play/337521-4-2131948.html".to_string()));
+    }
+
+    #[test]
+    fn play_detail_id_extracts() {
+        assert_eq!(
+            play_detail_id("/play/337521-35-3699976.html").as_deref(),
+            Some("337521")
+        );
+        assert_eq!(play_detail_id("/detail/1.html"), None);
     }
 
     #[test]
