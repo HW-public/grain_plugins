@@ -3,7 +3,7 @@
 maccms 模板站点 + 定制播放器的 HTML 抓取实现，ABI v1，纯 http/log/crypto 能力。
 
 - package：`kankanya.me`
-- 类型：`bangumi`，author `grain-engine`，version `v0.1.0`
+- 类型：`bangumi`，author `grain-engine`，version `v0.1.1`
 
 ## 构建
 

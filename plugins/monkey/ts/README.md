@@ -6,7 +6,7 @@
 无二次解析，是本仓库里接入最干净的综合影视站。
 
 - package：`monkey-flix.com`
-- 类型：`bangumi`，author `grain-engine`，version `v0.1.0`
+- 类型：`bangumi`，author `grain-engine`，version `v0.1.1`
 
 ## 构建
 

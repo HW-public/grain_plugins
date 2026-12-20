@@ -5,7 +5,7 @@
 `closed`），四个调用全部从 HTML 抓取。
 
 - package：`qqys01.com`
-- 类型：`bangumi`，author `grain-engine`，version `v0.1.0`
+- 类型：`bangumi`，author `grain-engine`，version `v0.1.1`
 - 编码：UTF-8（HTTP 头与 `<meta charset>` 均为 UTF-8）
 - 请求需桌面 UA + `Referer: https://www.qqys01.com/`
 

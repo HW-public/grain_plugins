@@ -35,7 +35,7 @@ import { urlencode } from "../../../pdk-as/src/util/urlencode";
 export * from "../../../pdk-as/src/index";
 
 setMeta(
-  '{"name":"看看鸭","version":"v0.1.0","type":"bangumi","package":"kankanya.me","author":"grain-engine","lang":"zh-cn","webSite":"https://www.kankanya.me","icon":"https://www.kankanya.me/mxtheme/images/logo.png","nsfw":false,' +
+  '{"name":"看看鸭","version":"v0.1.1","type":"bangumi","package":"kankanya.me","author":"grain-engine","lang":"zh-cn","webSite":"https://www.kankanya.me","icon":"https://s3.liumingye.cn/files/2026/10/1443826252.webp","nsfw":false,' +
     '"abiVersion":1,' +
     '"capabilities":["http","log","crypto"],' +
     '"permissions":{"net":[' +

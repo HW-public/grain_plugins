@@ -29,7 +29,7 @@ import { urlencode } from "../../../pdk-as/src/util/urlencode";
 export * from "../../../pdk-as/src/index";
 
 setMeta(
-  '{"name":"千千影视","version":"v0.1.0","type":"bangumi","package":"qqys01.com","author":"grain-engine","lang":"zh-cn","webSite":"https://www.qqys01.com","icon":"https://www.qqys01.com/mxtheme/images/logo.png","nsfw":false,' +
+  '{"name":"千千影视","version":"v0.1.1","type":"bangumi","package":"qqys01.com","author":"grain-engine","lang":"zh-cn","webSite":"https://www.qqys01.com","icon":"https://s3.liumingye.cn/files/2026/10/3991998817.webp","nsfw":false,' +
     '"abiVersion":1,' +
     '"capabilities":["http","log","xpath","crypto"],' +
     '"permissions":{"net":["https://www.qqys01.com:443"],' +

@@ -25,7 +25,7 @@ import { urlencode } from "../../../pdk-as/src/util/urlencode";
 export * from "../../../pdk-as/src/index";
 
 setMeta(
-  '{"name":"猴影工坊","version":"v0.1.0","type":"bangumi","package":"monkey-flix.com","author":"grain-engine","lang":"zh-cn","webSite":"https://monkey-flix.com","icon":"https://monkey-flix.com/og_image.jpeg","nsfw":false,' +
+  '{"name":"猴影工坊","version":"v0.1.1","type":"bangumi","package":"monkey-flix.com","author":"grain-engine","lang":"zh-cn","webSite":"https://monkey-flix.com","icon":"https://cdn.liumingye.cn/imgur/tFb8H0A.png","nsfw":false,' +
     '"abiVersion":1,' +
     '"capabilities":["http","log","xpath","crypto"],' +
     '"permissions":{"net":["https://monkey-flix.com:443"],' +

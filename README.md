@@ -73,9 +73,9 @@ cd pdk-as && npm ci
 | --- | --- | --- | --- | --- |
 | Rust | `dushe3.app` | 毒蛇电影 | v0.4.1 | `plugin_dushe3_rust.wasm` |
 | TS | `360zy.com.ts` | 360资源 (TS) | v0.0.4 | `plugin_360zy_ts.wasm` |
-| TS | `kankanya.me` | 看看鸭 | v0.1.0 | `plugin_kankanya_ts.wasm` |
-| TS | `monkey-flix.com` | 猴影工坊 | v0.1.0 | `plugin_monkey_ts.wasm` |
-| TS | `qqys01.com` | 千千影视 | v0.1.0 | `plugin_qqys_ts.wasm` |
+| TS | `kankanya.me` | 看看鸭 | v0.1.1 | `plugin_kankanya_ts.wasm` |
+| TS | `monkey-flix.com` | 猴影工坊 | v0.1.1 | `plugin_monkey_ts.wasm` |
+| TS | `qqys01.com` | 千千影视 | v0.1.1 | `plugin_qqys_ts.wasm` |
 | TS | `vdm8.com` | V动漫 | v1.1.0 | `plugin_vdm8_ts.wasm` |
 
 `360zy.com.ts` 保留 `.ts` 后缀作为 package id，避免已安装该包的用户失去更新关系。
