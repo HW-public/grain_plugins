@@ -24,7 +24,7 @@ export * from "../../../pdk-as/src/index";
 // capabilities 需覆盖模块实际 import 的 grain 能力（PDK 的 export * 让
 // http/log/xpath/crypto 六个 import 全部保留在产物里）。
 setMeta(
-  '{"name":"360资源 (TS)","version":"v0.0.4","type":"bangumi","package":"360zy.com.ts","author":"hualiong","lang":"zh-cn","webSite":"https://360zy.com","icon":"https://360zy.com/template/360zy.com/picture/icon_shouluziyuan.png","nsfw":false,' +
+  '{"name":"360资源 (TS)","version":"v0.0.5","type":"bangumi","package":"360zy.com.ts","author":"hualiong","lang":"zh-cn","webSite":"https://360zy.com","icon":"https://360zy.com/template/360zy.com/picture/icon_shouluziyuan.png","nsfw":false,' +
     '"abiVersion":1,' +
     '"capabilities":["http","log","xpath","crypto"],' +
     '"permissions":{"net":[' +
@@ -34,11 +34,19 @@ setMeta(
     '"https://360zy.tv:443",' +
     '"https://360zy1.com:443",' +
     '"https://360zy2.com:443",' +
-    '"https://360zy3.com:443"' +
+    '"https://360zy3.com:443",' +
+    '"https://360zy4.com:443",' +
+    '"https://360zy5.com:443",' +
+    '"https://360zy6.com:443",' +
+    '"https://360zy7.com:443",' +
+    '"https://360zy8.com:443",' +
+    '"https://360zy9.com:443",' +
+    '"https://360zy10.com:443"' +
     '],"log":true,"crypto":["md5","base64"]}}',
 );
 
 /// JS 基线版用自定义头做多域名并发竞速，WASM 宿主里没有对应物，这里串行故障转移。
+/// 与 permissions.net 严格一致，新增站点备用域名 360zy4~10.com（360zy.vip 未部署采集 API）。
 const DOMAINS: string[] = [
   "360zy.com",
   "360zy.net",
@@ -47,6 +55,13 @@ const DOMAINS: string[] = [
   "360zy1.com",
   "360zy2.com",
   "360zy3.com",
+  "360zy4.com",
+  "360zy5.com",
+  "360zy6.com",
+  "360zy7.com",
+  "360zy8.com",
+  "360zy9.com",
+  "360zy10.com",
 ];
 
 /// maccms `h` 参数（按更新小时过滤，JS 版恒带）。
