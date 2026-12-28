@@ -29,13 +29,13 @@ import {
   setMeta,
   spawn,
 } from "../../../pdk-as/src/index";
-import { JsonValue, parseJson, stringifyJson } from "../../../pdk-as/src/util/json";
+import { JsonValue, parseJson } from "../../../pdk-as/src/util/json";
 import { urlencode } from "../../../pdk-as/src/util/urlencode";
 
 export * from "../../../pdk-as/src/index";
 
 setMeta(
-  '{"name":"看看鸭","version":"v0.1.1","type":"bangumi","package":"kankanya.me","author":"grain-engine","lang":"zh-cn","webSite":"https://www.kankanya.me","icon":"https://s3.liumingye.cn/files/2026/10/1443826252.webp","nsfw":false,' +
+  '{"name":"看看鸭","version":"v0.1.2","type":"bangumi","package":"kankanya.me","author":"grain-engine","lang":"zh-cn","webSite":"https://www.kankanya.me","icon":"https://s3.liumingye.cn/files/2026/10/1443826252.webp","nsfw":false,' +
     '"abiVersion":1,' +
     '"capabilities":["http","log","crypto"],' +
     '"permissions":{"net":[' +
@@ -534,8 +534,23 @@ function parseDescription(html: string): string {
   return cleanText(html.substring(gt + 1, end < 0 ? gt + 1500 : end));
 }
 
+/// 详情页线路解析结果：playlines 是完整 JSON，firstEpisodes 是首条线路
+/// 的剧集 JSON（向后兼容字段）。直接拼字符串，不为每集创建 JsonValue
+/// 对象树——数百集的详情页在 16 MiB 上限下，对象树 + 两次序列化会把
+/// AS 堆顶爆（TLSF grow 失败 → unreachable trap）。
+class PlayLinesResult {
+  json: string;
+  firstEpisodes: string;
+  count: i32;
+  constructor(json: string, firstEpisodes: string, count: i32) {
+    this.json = json;
+    this.firstEpisodes = firstEpisodes;
+    this.count = count;
+  }
+}
+
 /// 线路 tab 名与下方各组 play-list 一一对应。
-function parsePlayLines(html: string): JsonValue[] {
+function parsePlayLines(html: string): PlayLinesResult {
   const names: string[] = [];
   let i = 0;
   while (true) {
@@ -544,49 +559,59 @@ function parsePlayLines(html: string): JsonValue[] {
     names.push(attrValueFrom(html, at, "data-dropdown-value"));
     i = at + 20;
   }
-  const groups: string[] = [];
+
+  let out = "[";
+  let firstLine = true;
+  let count = 0;
+  let firstEpisodes = "[]";
   let g = 0;
   while (true) {
     const at = html.indexOf("module-play-list-content", g);
     if (at < 0) break;
-    const close = html.indexOf("</div>", at);
-    groups.push(html.substring(at, close < 0 ? at + 5000 : close));
+    const closeRaw = html.indexOf("</div>", at);
+    const end = closeRaw < 0
+      ? (at + 5000 > html.length ? html.length : at + 5000)
+      : closeRaw;
     g = at + 20;
-  }
-  const out: JsonValue[] = [];
-  for (let gi = 0; gi < groups.length; gi++) {
-    const group = groups[gi];
-    const eps: JsonValue[] = [];
-    let k = 0;
-    while (true) {
-      const at = group.indexOf("/play/", k);
-      if (at < 0) break;
-      let e = at;
-      while (e < group.length) {
-        const c = group.charCodeAt(e);
+
+    const epParts: string[] = [];
+    let epCount = 0;
+    let k = at;
+    while (k < end) {
+      const pAt = html.indexOf("/play/", k);
+      if (pAt < 0 || pAt >= end) break;
+      let e = pAt;
+      while (e < end) {
+        const c = html.charCodeAt(e);
         if (c == 34 || c == 39 || c == 32 || c == 60 || c == 62) break;
         e++;
       }
-      const url = group.substring(at, e);
+      const url = html.substring(pAt, e);
       let title = "";
-      const spanAt = group.indexOf("<span>", e);
-      const spanEnd = spanAt >= 0 ? group.indexOf("</span>", spanAt) : -1;
-      if (spanAt >= 0 && spanEnd > spanAt) title = cleanText(group.substring(spanAt + 6, spanEnd));
-      if (title.length == 0) title = "第" + (eps.length + 1).toString() + "集";
-      eps.push(JsonValue.ofObject(["title", "url"], [
-        JsonValue.ofString(title),
-        JsonValue.ofString(absolutize(url)),
-      ]));
-      k = e > at ? e : at + 6;
+      const spanAt = html.indexOf("<span>", e);
+      if (spanAt >= 0 && spanAt < end) {
+        const spanEnd = html.indexOf("</span>", spanAt);
+        if (spanEnd > spanAt && spanEnd <= end) {
+          title = cleanText(html.substring(spanAt + 6, spanEnd));
+        }
+      }
+      if (title.length == 0) title = "第" + (epCount + 1).toString() + "集";
+      epParts.push('{"title":' + jsonQuote(title) + ',"url":' + jsonQuote(absolutize(url)) + "}");
+      epCount++;
+      k = e > pAt ? e : pAt + 6;
     }
-    let name = gi < names.length ? names[gi] : "";
-    if (name.length == 0) name = "线路" + (gi + 1).toString();
-    out.push(JsonValue.ofObject(["name", "episodes"], [
-      JsonValue.ofString(name),
-      JsonValue.ofArray(eps),
-    ]));
+    const eps = "[" + epParts.join(",") + "]";
+
+    let name = count < names.length ? names[count] : "";
+    if (name.length == 0) name = "线路" + (count + 1).toString();
+    if (!firstLine) out += ",";
+    firstLine = false;
+    out += '{"name":' + jsonQuote(name) + ',"episodes":' + eps + "}";
+    if (count == 0) firstEpisodes = eps;
+    count++;
   }
-  return out;
+  out += "]";
+  return new PlayLinesResult(out, firstEpisodes, count);
 }
 
 function extractPlayerJson(html: string): string {
@@ -631,6 +656,158 @@ function isMediaUrl(u: string): bool {
     s.indexOf(".flv") >= 0 || s.indexOf("/hls/") >= 0;
 }
 
+/// 轻量宿主信封解析：只取 status / body / code / message，不为 HTML body
+/// 建 JsonValue 对象树与 i32 缓冲（后者在大详情/播放页上单次 parseJson
+/// 就会多吃 4–5 MiB 线性内存，16 MiB 上限下触发分配 trap）。
+class HostEnvelope {
+  hasStatus: bool = false;
+  status: i32 = 0;
+  body: string = "";
+  code: string = "";
+  message: string = "";
+  valid: bool = false;
+}
+
+function hexVal(c: i32): i32 {
+  if (c >= 48 && c <= 57) return c - 48;
+  if (c >= 97 && c <= 102) return c - 87;
+  if (c >= 65 && c <= 70) return c - 55;
+  return -1;
+}
+
+function skipWsAt(s: string, i: i32): i32 {
+  while (i < s.length) {
+    const c = s.charCodeAt(i);
+    if (c == 32 || c == 9 || c == 10 || c == 13) i++;
+    else break;
+  }
+  return i;
+}
+
+function skipStringEnd(s: string, quoteAt: i32): i32 {
+  let i = quoteAt + 1;
+  while (i < s.length) {
+    const c = s.charCodeAt(i);
+    if (c == 92) { i += 2; continue; }
+    if (c == 34) return i + 1;
+    i++;
+  }
+  return s.length;
+}
+
+function decodeStringAt(s: string, quoteAt: i32): string {
+  if (quoteAt < 0 || quoteAt >= s.length) return "";
+  const parts: string[] = [];
+  let runStart = quoteAt + 1;
+  let i = runStart;
+  while (i < s.length) {
+    const c = s.charCodeAt(i);
+    if (c == 34) {
+      if (i > runStart) parts.push(s.substring(runStart, i));
+      return parts.join("");
+    }
+    if (c != 92) { i++; continue; }
+    if (i > runStart) parts.push(s.substring(runStart, i));
+    if (i + 1 >= s.length) break;
+    const e = s.charCodeAt(i + 1);
+    i += 2;
+    if (e == 34) parts.push("\"");
+    else if (e == 92) parts.push("\\");
+    else if (e == 47) parts.push("/");
+    else if (e == 98) parts.push("\x08");
+    else if (e == 102) parts.push("\x0c");
+    else if (e == 110) parts.push("\n");
+    else if (e == 114) parts.push("\r");
+    else if (e == 116) parts.push("\t");
+    else if (e == 117 && i + 4 <= s.length) {
+      const h0 = hexVal(s.charCodeAt(i));
+      const h1 = hexVal(s.charCodeAt(i + 1));
+      const h2 = hexVal(s.charCodeAt(i + 2));
+      const h3 = hexVal(s.charCodeAt(i + 3));
+      if ((h0 | h1 | h2 | h3) >= 0) {
+        parts.push(String.fromCharCode((h0 << 12) | (h1 << 8) | (h2 << 4) | h3));
+        i += 4;
+      }
+    }
+    runStart = i;
+  }
+  return parts.join("");
+}
+
+/// 跳过任意 JSON 值（从非空白起始位置），返回下一个字段分隔符位置。
+function skipValueAt(s: string, startAt: i32): i32 {
+  let i = skipWsAt(s, startAt);
+  if (i >= s.length) return i;
+  const c = s.charCodeAt(i);
+  if (c == 34) return skipStringEnd(s, i);
+  if (c == 123 || c == 91) {
+    let depth = 0;
+    while (i < s.length) {
+      const ch = s.charCodeAt(i);
+      if (ch == 34) { i = skipStringEnd(s, i); continue; }
+      if (ch == 123 || ch == 91) depth++;
+      else if (ch == 125 || ch == 93) {
+        depth--;
+        if (depth == 0) return i + 1;
+      }
+      i++;
+    }
+    return i;
+  }
+  while (i < s.length) {
+    const ch = s.charCodeAt(i);
+    if (ch == 44 || ch == 125 || ch == 93) break;
+    i++;
+  }
+  return i;
+}
+
+function parseHostEnvelope(s: string): HostEnvelope {
+  const env = new HostEnvelope();
+  let i = skipWsAt(s, 0);
+  if (i >= s.length || s.charCodeAt(i) != 123) return env;
+  i++;
+  while (i < s.length) {
+    i = skipWsAt(s, i);
+    if (i >= s.length || s.charCodeAt(i) == 125) { env.valid = true; return env; }
+    if (s.charCodeAt(i) == 44) { i++; continue; }
+    if (s.charCodeAt(i) != 34) return env;
+    const key = decodeStringAt(s, i);
+    i = skipStringEnd(s, i);
+    i = skipWsAt(s, i);
+    if (i >= s.length || s.charCodeAt(i) != 58) return env;
+    i = skipWsAt(s, i + 1);
+    if (key == "status") {
+      let v = 0;
+      let neg = false;
+      if (i < s.length && s.charCodeAt(i) == 45) { neg = true; i++; }
+      while (i < s.length) {
+        const ch = s.charCodeAt(i);
+        if (ch < 48 || ch > 57) break;
+        v = v * 10 + (ch - 48);
+        i++;
+      }
+      env.status = neg ? -v : v;
+      env.hasStatus = true;
+      continue;
+    }
+    if (key == "body" && i < s.length && s.charCodeAt(i) == 34) {
+      env.body = decodeStringAt(s, i);
+      i = skipStringEnd(s, i);
+      continue;
+    }
+    if ((key == "code" || key == "message") && i < s.length && s.charCodeAt(i) == 34) {
+      const val = decodeStringAt(s, i);
+      if (key == "code") env.code = val;
+      else env.message = val;
+      i = skipStringEnd(s, i);
+      continue;
+    }
+    i = skipValueAt(s, i);
+  }
+  return env;
+}
+
 // ---------------------------------------------------------------------------
 // 请求基类：GET 页面，遇到验证页自动解一次并重试。
 // step 的状态：0=发原请求；1=等原请求；2=发验证 POST；3=等验证响应
@@ -659,13 +836,17 @@ abstract class PageTask extends Task {
       const resp = this.call!.poll();
       if (resp == null) return null;
       this.call = null;
-      const v = parseJson(resp);
-      if (v == null) return this.fail("http", "invalid host response", this.url);
-      const statusV = v.get("status");
-      if (statusV == null || !statusV.isNumber()) return this.failHost(v);
-      const status = <i32>statusV.asNumber();
-      const bodyV = v.get("body");
-      const body = bodyV != null && bodyV.isString() ? bodyV.asString() : "";
+      const env = parseHostEnvelope(resp);
+      if (!env.valid) return this.fail("http", "invalid host response", this.url);
+      if (!env.hasStatus) {
+        return this.fail(
+          env.code.length > 0 ? env.code : "http",
+          env.message.length > 0 ? env.message : "request failed",
+          this.url,
+        );
+      }
+      const status = env.status;
+      const body = env.body;
 
       if (isChallenge(body)) {
         if (this.retried) return this.fail("plugin", "challenge persists", this.url);
@@ -746,20 +927,15 @@ class DetailTask extends PageTask {
     const cover = firstCover(body);
     const description = parseDescription(body);
     const playlines = parsePlayLines(body);
-    let episodes: JsonValue[] = [];
-    if (playlines.length > 0) {
-      const epsV = playlines[0].get("episodes");
-      if (epsV != null && epsV.isArray()) episodes = epsV.items;
-    }
-    if (title.length == 0 && cover.length == 0 && playlines.length == 0) {
+    if (title.length == 0 && cover.length == 0 && playlines.count == 0) {
       return this.fail("plugin", "detail page parse failed", this.url);
     }
     return (
       '{"title":' + jsonQuote(title) +
       ',"cover":' + jsonQuote(cover) +
       ',"description":' + jsonQuote(description) +
-      ',"episodes":' + stringifyJson(JsonValue.ofArray(episodes)) +
-      ',"playlines":' + stringifyJson(JsonValue.ofArray(playlines)) +
+      ',"episodes":' + playlines.firstEpisodes +
+      ',"playlines":' + playlines.json +
       "}"
     );
   }
@@ -799,13 +975,17 @@ class WatchTask extends Task {
       const resp = this.call!.poll();
       if (resp == null) return null;
       this.call = null;
-      const v = parseJson(resp);
-      if (v == null) return this.fail("http", "invalid host response", this.url);
-      const statusV = v.get("status");
-      if (statusV == null || !statusV.isNumber()) return this.failHost(v);
-      const status = <i32>statusV.asNumber();
-      const bodyV = v.get("body");
-      const body = bodyV != null && bodyV.isString() ? bodyV.asString() : "";
+      const env = parseHostEnvelope(resp);
+      if (!env.valid) return this.fail("http", "invalid host response", this.url);
+      if (!env.hasStatus) {
+        return this.fail(
+          env.code.length > 0 ? env.code : "http",
+          env.message.length > 0 ? env.message : "request failed",
+          this.url,
+        );
+      }
+      const status = env.status;
+      const body = env.body;
 
       if (isChallenge(body)) {
         if (this.playerRetried) return this.fail("plugin", "challenge persists", this.url);
@@ -853,13 +1033,16 @@ class WatchTask extends Task {
       const resp = this.call!.poll();
       if (resp == null) return null;
       this.call = null;
-      const env = parseJson(resp);
-      if (env == null) return this.fail("http", "invalid api response", this.url);
-      // 宿主 HTTP 信封 {"status","body",...}；业务 JSON 在 body 字符串里。
-      const envStatus = env.get("status");
-      if (envStatus == null || !envStatus.isNumber()) return this.failHost(env);
-      const envBodyV = env.get("body");
-      const apiBody = envBodyV != null && envBodyV.isString() ? envBodyV.asString() : "";
+      const env = parseHostEnvelope(resp);
+      if (!env.valid) return this.fail("http", "invalid api response", this.url);
+      if (!env.hasStatus) {
+        return this.fail(
+          env.code.length > 0 ? env.code : "http",
+          env.message.length > 0 ? env.message : "request failed",
+          this.url,
+        );
+      }
+      const apiBody = env.body;
       const v = parseJson(apiBody);
       if (v == null) return this.fail("plugin", "api body not json", this.url);
       const codeV = v.get("code");
