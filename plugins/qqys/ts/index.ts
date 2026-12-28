@@ -1,8 +1,9 @@
 // 千千影视（qqys01.com）插件 —— FeiFeiCMS（飞飞CMS）定制主题的 HTML 抓取实现。
 //
 // 站点没有公开的 JSON API（/api.php/provide 返回 "closed"），列表/搜索/详情
-// 全部从 HTML 提取；播放页内联 player_data={...}，其中 url 字段按 encrypt=2
-// 做 base64 -> %XX urldecode 的解码，得到真实 m3u8/mp4 直链。
+// 全部从 HTML 提取；新模板（AiVideo）播放页内联 player_aaaa={...}（旧模板为
+// player_data={...}），其中 url 字段在 encrypt=2 时按 base64 -> %XX urldecode
+// 解码，encrypt=0 时本身即为 m3u8/mp4 直链。
 //
 // 多线路（playlines）：详情页按"播放源" tab 顺序给出若干线路，线路名以
 // "线路" 结尾的（LZ/FF/BF/JS/MY…）都是离线资源站 m3u8 直链；平台名
@@ -29,7 +30,7 @@ import { urlencode } from "../../../pdk-as/src/util/urlencode";
 export * from "../../../pdk-as/src/index";
 
 setMeta(
-  '{"name":"千千影视","version":"v0.1.1","type":"bangumi","package":"qqys01.com","author":"grain-engine","lang":"zh-cn","webSite":"https://www.qqys01.com","icon":"https://s3.liumingye.cn/files/2026/10/3991998817.webp","nsfw":false,' +
+  '{"name":"千千影视","version":"v0.2.0","type":"bangumi","package":"qqys01.com","author":"grain-engine","lang":"zh-cn","webSite":"https://www.qqys01.com","icon":"https://s3.liumingye.cn/files/2026/10/3991998817.webp","nsfw":false,' +
     '"abiVersion":1,' +
     '"capabilities":["http","log","xpath","crypto"],' +
     '"permissions":{"net":["https://www.qqys01.com:443"],' +
@@ -265,36 +266,34 @@ function urlDecode(s: string): string {
 // ---------------------------------------------------------------------------
 
 /// 截取 `player_data=` 之后的 JSON 对象（花括号配平，感知字符串/转义）。
+/// 播放页内联播放器 JSON：新模板是 `player_aaaa={...}`，旧模板是
+/// `player_data={...}`。两者字段一致（url/encrypt）。
 function extractPlayerJson(html: string): string {
-  const key = "player_data=";
-  const i = html.indexOf(key);
-  if (i < 0) return "";
-  let p = i + key.length;
-  while (p < html.length) {
-    const c = html.charCodeAt(p);
-    if (c == 32 || c == 9 || c == 10 || c == 13) p++;
-    else break;
-  }
-  if (p >= html.length || html.charCodeAt(p) != 123) return ""; // {
-  const start = p;
-  let depth = 0;
-  let inStr = false;
-  let esc = false;
-  while (p < html.length) {
-    const c = html.charCodeAt(p);
-    if (inStr) {
-      if (esc) esc = false;
-      else if (c == 92) esc = true;
-      else if (c == 34) inStr = false;
-    } else {
-      if (c == 34) inStr = true;
-      else if (c == 123) depth++;
-      else if (c == 125) {
-        depth--;
-        if (depth == 0) return html.substring(start, p + 1);
+  for (let attempt = 0; attempt < 2; attempt++) {
+    const key = attempt == 0 ? "player_aaaa={" : "player_data={";
+    const at = html.indexOf(key);
+    if (at < 0) continue;
+    const start = at + key.length - 1; // 指向 '{'
+    let p = start;
+    let depth = 0;
+    let inStr = false;
+    let esc = false;
+    while (p < html.length) {
+      const c = html.charCodeAt(p);
+      if (inStr) {
+        if (esc) esc = false;
+        else if (c == 92) esc = true;
+        else if (c == 34) inStr = false;
+      } else {
+        if (c == 34) inStr = true;
+        else if (c == 123) depth++;
+        else if (c == 125) {
+          depth--;
+          if (depth == 0) return html.substring(start, p + 1);
+        }
       }
+      p++;
     }
-    p++;
   }
   return "";
 }
@@ -327,41 +326,63 @@ function isMediaUrl(u: string): bool {
 // 列表 / 搜索解析
 // ---------------------------------------------------------------------------
 
-/// 列表/首页「最近更新」区块：按块起点 `class="module-poster-item module-item"`
-/// 分块（不能只匹配 module-poster-item：它是 -info/-title 的前缀，会把一条
-/// 拆成三段）。每块：/voddetail<id>.html、data-original 封面、
-/// module-item-note 状态、title 属性。
-function parsePosterItems(html: string): string {
-  const marker = 'class="module-poster-item module-item"';
+/// 列表/搜索页条目。新模板（AiVideo）每条是一个
+/// `<a href="/voddetail/<id>.html"> … <img src="封面"> …
+/// <div class="title">片名</div> … <div class="tag text-overflow">状态</div>`。
+/// 以 voddetail 锚点为边界逐块解析，按 href 去重。
+function parseVodCards(html: string): string {
   let out = "[";
   let first = true;
-  let pos = html.indexOf(marker);
-  while (pos >= 0) {
-    // 块起点回退到所在 <a 起始，块终点是下一个 marker 或文档末。
-    let aStart = html.lastIndexOf("<a", pos);
-    if (aStart < 0) aStart = pos;
-    let next = html.indexOf(marker, pos + marker.length);
-    const blockEnd = next < 0 ? html.length : next;
-    const block = html.substring(aStart, blockEnd);
-    pos = next;
+  const seen: string[] = [];
+  let pos = 0;
+  while (pos < html.length) {
+    const h = html.indexOf('href="/voddetail/', pos);
+    if (h < 0) break;
+    const aStart = html.lastIndexOf("<a", h);
+    const vStart = h + 6;
+    const vEnd = html.indexOf('"', vStart);
+    if (vEnd < 0) break;
+    const href = html.substring(vStart, vEnd);
+    const nextH = html.indexOf('href="/voddetail/', vEnd + 1);
+    const blockEnd = nextH < 0
+      ? (vEnd + 6000 > html.length ? html.length : vEnd + 6000)
+      : nextH;
+    const block = html.substring(aStart >= 0 ? aStart : h, blockEnd);
+    pos = vEnd + 1;
 
-    const href = firstHrefContaining(block, "/voddetail");
-    if (href.length == 0) continue;
     const url = absolutize(href);
     if (url.length == 0) continue;
+    let dup = false;
+    for (let k = 0; k < seen.length; k++) if (seen[k] == url) { dup = true; break; }
+    if (dup) continue;
 
-    let title = decodeEntities(attrValueFrom(block, 0, "title")).trim();
-    if (title.length == 0) title = titleFromClass(block, "module-poster-item-title");
+    let title = "";
+    const tIdx = block.indexOf('class="title"');
+    if (tIdx >= 0) {
+      const gt = block.indexOf(">", tIdx);
+      const close = block.indexOf("</div>", gt);
+      if (gt >= 0 && close > gt) title = cleanText(block.substring(gt + 1, close));
+    }
+    if (title.length == 0) title = decodeEntities(attrValueFrom(block, 0, "title")).trim();
     if (title.length == 0) continue;
 
-    const cover = firstCover(block);
-    let update = "";
-    const noteIdx = block.indexOf('class="module-item-note"');
-    if (noteIdx >= 0) {
-      const gt = block.indexOf(">", noteIdx);
-      const end = block.indexOf("</div>", gt);
-      if (gt >= 0 && end >= 0) update = cleanText(block.substring(gt + 1, end));
+    let cover = "";
+    const imgAt = block.indexOf("<img");
+    if (imgAt >= 0) {
+      cover = attrValueFrom(block, imgAt, "data-original");
+      if (cover.length == 0) cover = attrValueFrom(block, imgAt, "src");
     }
+    cover = normalizeCover(cover);
+
+    let update = "";
+    const tagIdx = block.indexOf('class="tag text-overflow"');
+    if (tagIdx >= 0) {
+      const gt = block.indexOf(">", tagIdx);
+      const close = block.indexOf("</div>", gt);
+      if (gt >= 0 && close > gt) update = cleanText(block.substring(gt + 1, close));
+    }
+
+    seen.push(url);
     if (!first) out += ",";
     first = false;
     out +=
@@ -373,49 +394,19 @@ function parsePosterItems(html: string): string {
   return out + "]";
 }
 
-/// 搜索页：按块起点 `class="module-card-item module-item"` 分块
-/// （注意不能只匹配 module-card-item：它是 -class/-poster/-title/-info 的
-/// 前缀）。标题在 module-card-item-title 的锚点里。
+function normalizeCover(raw0: string): string {
+  const raw = raw0.trim();
+  if (raw.startsWith("//")) return "https:" + raw;
+  if (raw.startsWith("/")) return BASE + raw;
+  return raw;
+}
+
+function parsePosterItems(html: string): string {
+  return parseVodCards(html);
+}
+
 function parseSearchItems(html: string): string {
-  const marker = 'class="module-card-item module-item"';
-  let out = "[";
-  let first = true;
-  let pos = html.indexOf(marker);
-  while (pos >= 0) {
-    const divStart = html.lastIndexOf("<div", pos);
-    const startPos = divStart >= 0 ? divStart : pos;
-    let next = html.indexOf(marker, startPos + marker.length);
-    const blockEnd = next < 0 ? html.length : next;
-    const block = html.substring(startPos, blockEnd);
-    pos = next;
-
-    const href = firstHrefContaining(block, "/voddetail");
-    if (href.length == 0) continue;
-    const url = absolutize(href);
-    if (url.length == 0) continue;
-
-    let title = titleFromClass(block, "module-card-item-title");
-    if (title.length == 0) title = firstHrefText(block, "/voddetail");
-    if (title.length == 0) title = decodeEntities(attrValueFrom(block, 0, "alt")).trim();
-    if (title.length == 0) continue;
-
-    const cover = firstCover(block);
-    let update = "";
-    const noteIdx = block.indexOf('class="module-item-note"');
-    if (noteIdx >= 0) {
-      const gt = block.indexOf(">", noteIdx);
-      const end = block.indexOf("</div>", gt);
-      if (gt >= 0 && end >= 0) update = cleanText(block.substring(gt + 1, end));
-    }
-    if (!first) out += ",";
-    first = false;
-    out +=
-      '{"title":' + jsonQuote(title) +
-      ',"url":' + jsonQuote(url) +
-      ',"cover":' + jsonQuote(cover) +
-      ',"update":' + jsonQuote(update) + "}";
-  }
-  return out + "]";
+  return parseVodCards(html);
 }
 
 /// 块内第一个 href 值中含 substr 的链接。
@@ -471,18 +462,18 @@ function firstHrefText(block: string, substr: string): string {
   return "";
 }
 
-/// 块内第一个封面：data-original="..."。
+/// 块内第一个封面：优先 data-original，回退 og:image 与 <img src>（新模板用 src）。
 function firstCover(block: string): string {
-  const key = 'data-original="';
-  const i = block.indexOf(key);
-  if (i < 0) return "";
-  const start = i + key.length;
-  const end = block.indexOf('"', start);
-  if (end < 0) return "";
-  const raw = block.substring(start, end);
-  if (raw.startsWith("//")) return "https:" + raw;
-  if (raw.startsWith("/")) return BASE + raw;
-  return raw;
+  let raw = attrValueFrom(block, 0, "data-original");
+  if (raw.length == 0) {
+    const og = block.indexOf('property="og:image"');
+    if (og >= 0) raw = attrValueFrom(block, og, "content");
+  }
+  if (raw.length == 0) {
+    const img = block.indexOf("<img");
+    if (img >= 0) raw = attrValueFrom(block, img, "src");
+  }
+  return normalizeCover(raw);
 }
 
 // ---------------------------------------------------------------------------
@@ -547,47 +538,46 @@ function isExternalLineName(name: string): bool {
   return false;
 }
 
-/// 解析详情页的播放源 tab 名（按出现顺序）与各面板的剧集。
-/// 飞飞CMS 主题里 tab 顺序 == panel 顺序 == 线路顺序（实测）。
+/// 新模板（AiVideo）线路：tab 为 `<a href="#playlistN" ...>名称</a>`，
+/// 面板为 `<div id="playlistN" ...>`。tab 顺序与面板 DOM 顺序不一定一致
+/// （实测 1、3、4、2），必须按 playlistN 编号配对。
 /// 返回 `[{"name":<线路名>,"episodes":[{"title","url"}]}]`，已剔除外链线路。
 function parsePlayLines(html: string): JsonValue[] {
-  // 1) 线路名（按顺序）
   const names: string[] = [];
-  const tabMarker = '<div class="module-tab-item tab-item"';
-  let tpos = html.indexOf(tabMarker);
-  while (tpos >= 0) {
-    const segEnd = html.indexOf("</div>", tpos);
-    const seg = html.substring(tpos, segEnd < 0 ? html.length : segEnd);
-    // 线路名在 <span>...</span>
+  const keys: string[] = [];
+  let tpos = 0;
+  while (tpos < html.length) {
+    const h = html.indexOf('href="#playlist', tpos);
+    if (h < 0) break;
+    const idStart = h + 7;
+    const idEnd = html.indexOf('"', idStart);
+    if (idEnd < 0) break;
+    const gt = html.indexOf(">", idEnd);
+    const close = html.indexOf("</a>", gt);
     let nm = "";
-    const sp = seg.indexOf("<span>");
-    if (sp >= 0) {
-      const spEnd = seg.indexOf("</span>", sp);
-      if (spEnd >= 0) nm = cleanText(seg.substring(sp + 6, spEnd)); // "<span>" 6 chars
+    if (gt >= 0 && close > gt) nm = cleanText(html.substring(gt + 1, close));
+    if (nm.length > 0) {
+      keys.push(html.substring(idStart, idEnd));
+      names.push(nm);
     }
-    names.push(nm);
-    tpos = html.indexOf(tabMarker, segEnd < 0 ? html.length : segEnd);
-  }
-
-  // 2) 面板（按顺序），每面板的剧集
-  const panelMarker = '<div class="module-list sort-list tab-list his-tab-list"';
-  const panels: string[] = [];
-  let ppos = html.indexOf(panelMarker);
-  while (ppos >= 0) {
-    const next = html.indexOf(panelMarker, ppos + panelMarker.length);
-    panels.push(html.substring(ppos, next < 0 ? html.length : next));
-    ppos = next;
+    tpos = idEnd + 1;
   }
 
   const out: JsonValue[] = [];
-  for (let i = 0; i < panels.length; i++) {
-    const name = i < names.length ? names[i] : "线路" + (i + 1).toString();
-    if (isExternalLineName(name)) continue; // 外链线路跳过
-    const eps = parsePanelEpisodes(panels[i]);
+  for (let i = 0; i < keys.length; i++) {
+    const name = names[i];
+    if (isExternalLineName(name)) continue;
+    const marker = 'id="' + keys[i] + '"';
+    const at = html.indexOf(marker);
+    if (at < 0) continue;
+    let next = html.indexOf('id="playlist', at + marker.length);
+    if (next < 0 || next - at > 400000) next = at + 400000;
+    if (next > html.length) next = html.length;
+    const eps = parsePanelEpisodes(html.substring(at, next));
     if (eps.length == 0) continue;
     out.push(
       JsonValue.ofObject(["name", "episodes"], [
-        JsonValue.ofString(name.length > 0 ? name : "线路" + (i + 1).toString()),
+        JsonValue.ofString(name),
         JsonValue.ofArray(eps),
       ]),
     );
@@ -720,7 +710,7 @@ class SearchTask extends PageTask {
   kw: string;
   constructor(kw0: string) {
     const kw = kw0.trim();
-    super(kw.length == 0 ? latestUrl(1) : BASE + "/vodsearch.html?wd=" + urlencode(kw));
+    super(kw.length == 0 ? latestUrl(1) : BASE + "/vodsearch/" + urlencode(kw) + "-------------.html");
     this.kw = kw;
   }
   parse(body: string): string | null {
@@ -776,7 +766,7 @@ function normalizeDetailUrl(u0: string): string {
     const c = u.charCodeAt(i);
     if (c < 48 || c > 57) { allDigits = false; break; }
   }
-  if (allDigits) return BASE + "/voddetail" + u + ".html";
+  if (allDigits) return BASE + "/voddetail/" + u + ".html";
   return BASE + "/" + u;
 }
 

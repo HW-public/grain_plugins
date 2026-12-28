@@ -1,11 +1,11 @@
 # 千千影视（qqys01.com）—— AssemblyScript 版
 
 面向 `https://www.qqys01.com` 的 ABI v1 插件。站点是 **FeiFeiCMS（飞飞CMS）**
-定制主题（`mxtheme`），没有公开 JSON API（`/api.php/provide/vod` 返回
-`closed`），四个调用全部从 HTML 抓取。
+定制主题（v0.2.0 起为 `AiVideo` 模板，旧版为 `mxtheme`），没有公开 JSON API
+（`/api.php/provide/vod` 返回 `closed`），四个调用全部从 HTML 抓取。
 
 - package：`qqys01.com`
-- 类型：`bangumi`，author `grain-engine`，version `v0.1.1`
+- 类型：`bangumi`，author `grain-engine`，version `v0.2.0`
 - 编码：UTF-8（HTTP 头与 `<meta charset>` 均为 UTF-8）
 - 请求需桌面 UA + `Referer: https://www.qqys01.com/`
 
@@ -24,56 +24,48 @@ bash pdk-as/build.sh plugins/qqys/ts/index.ts plugins/qqys/ts/build/plugin_qqys_
 ### 列表（最新）
 
 `/vodshow/1--------<page>---.html`（第 1 页为 `/vodshow/1-----------.html`）。
-每部作品是一个 `<a>` 块（`class="module-poster-item module-item"`）：
+每部作品是一个 `<a href="/voddetail/<id>.html">` 卡片（内含 `.content-card`）：
 
 ```html
-<a href="/voddetail<id>.html" title="标题" class="module-poster-item module-item">
-  <div class="module-item-cover">
-    <div class="module-item-note">TC / HD / 更新至第N集</div>
-    <div class="module-item-pic"><img data-original="封面"></div>
-  </div>
-  <div class="module-poster-item-info">
-    <div class="module-poster-item-title">标题</div>
+<a href="/voddetail/54151.html">
+  <div class="content-card">
+    <div class="card-img"><img src="封面" /></div>
+    ...
+    <div class="tag text-overflow">已完结</div>
+    <div class="title">标题</div>
   </div>
 </a>
 ```
 
-> 注意：块起点必须精确匹配 `module-poster-item module-item`——
-> `module-poster-item` 本身是 `-info`/`-title` 的前缀，误匹配会把一条拆成多条。
+插件以 `/voddetail/` 锚点为块边界、按 URL 去重解析，封面取 `<img src>`，
+状态取 `.tag.text-overflow`。
 
 ### 搜索
 
-`/vodsearch.html?wd={urlencode(keyword)}`。结果块是
-`<div class="module-card-item module-item">`，内部
-`module-card-item-title` 的锚点文本即标题，`data-original` 为封面，
-`module-item-note` 为状态。同样要精确匹配块起点（`module-card-item` 是
-`-class`/`-poster`/`-title`/`-info` 的前缀）。
+`/vodsearch/{urlencode(keyword)}-------------.html`（v0.2.0 起；旧
+`/vodsearch.html?wd=` 已 404）。结果卡片与列表页相同，复用同一卡片解析。
 
 ### 详情
 
-`/voddetail<id>.html`：
+`/voddetail/<id>.html`：
 
-- 标题：`<h1>`；封面：页面第一个 `data-original`；
+- 标题：`<h1>`；封面：`og:image` 或页面第一个 `<img src>`（兼容 `data-original`）；
 - 简介：`<meta name="description">`（回退 `module-info-introduction-content`）；
-- 播放源：先是一排线路 tab（`<div class="module-tab-item tab-item"
-  data-dropdown-value="..."><span>线路名</span><small>集数</small></div>`），
-  随后按**相同顺序**排列若干播放面板
-  （`<div class="module-list sort-list tab-list his-tab-list">`）。tab 顺序 ==
-  面板顺序 == 线路顺序（实测稳定）。
-- 每个面板内的剧集是 `href="/vodplay/<id>-<sid>-<nid>.html"` 锚点，集名在
-  `<span>` 内。
+- 播放源：tab 为 `<a href="#playlistN" data-toggle="tab">线路名</a>`，面板为
+  `<div id="playlistN" class="tab-pane ...">`。tab 顺序与面板 DOM 顺序可能不同
+  （实测 1、3、4、2），插件按 `playlistN` 编号精确配对；
+- 每个面板内的剧集是 `href="/vodplay/<id>-<sid>-<nid>.html"` 锚点。
 
 ### 播放
 
-`/vodplay/<id>-<sid>-<nid>.html` 内联 `player_data={...}`：
+`/vodplay/<id>-<sid>-<nid>.html` 内联 `player_aaaa={...}`（旧模板为 `player_data=`）：
 
 ```json
-{"flag":"play","encrypt":2,"url":"<base64>","from":"lzm3u8",...}
+{"flag":"play","encrypt":0,"url":"https:\/\/...\/index.m3u8","from":"xg",...}
 ```
 
-`encrypt=2` 时 `url` 的编码链是 **base64 → %XX URL 解码**，解出真实
-m3u8/mp4 直链（如 `https://v.lzcdn27.com/.../index.m3u8`）。PDK 只提供
-base64 编码，解码在插件内自实现。
+`encrypt=2` 时 `url` 的编码链是 **base64 → %XX URL 解码**；`encrypt=0` 时 `url`
+本身即 m3u8/mp4 直链。PDK 只提供 base64 编码，解码在插件内自实现。
 
 ## 多线路（playlines）——重要
 
@@ -95,9 +87,9 @@ base64 编码，解码在插件内自实现。
 | 调用 | 行为 |
 | --- | --- |
 | `latest(page)` | `/vodshow/1--------<page>---.html`（page<1 归一 1），返回 `[{"title","url","cover","update"}]` |
-| `search(kw)` | 空白关键词退化为 `latest(1)`；否则 `/vodsearch.html?wd=`，返回同形状数组 |
-| `detail(url)` | 入参绝对 URL 或 `/voddetail<id>.html` 或裸数字 id；返回 `{"title","cover","description","episodes","playlines"}`，`playlines=[{"name","episodes":[{"title","url"}]}]`，已剔除外链线路 |
-| `watch(url)` | 入参为 `/vodplay/...` 播放页；抓页面解 `player_data.url`，返回 `{"url":<直链>,"headers":{...}}`；解码结果非 m3u8/mp4（外链线路）时报 `plugin` 错误 |
+| `search(kw)` | 空白关键词退化为 `latest(1)`；否则 `/vodsearch/<kw>-------------.html`，返回同形状数组 |
+| `detail(url)` | 入参绝对 URL 或 `/voddetail/<id>.html` 或裸数字 id；返回 `{"title","cover","description","episodes","playlines"}`，`playlines=[{"name","episodes":[{"title","url"}]}]`，已剔除外链线路 |
+| `watch(url)` | 入参为 `/vodplay/...` 播放页；抓页面解 `player_aaaa.url`（兼容 `player_data`），返回 `{"url":<直链>,"headers":{...}}`；解码结果非 m3u8/mp4（外链线路）时报 `plugin` 错误 |
 
 ## 错误与容错
 
