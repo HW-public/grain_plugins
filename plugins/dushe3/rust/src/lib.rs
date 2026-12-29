@@ -35,7 +35,7 @@ use serde_json::{json, Value};
 plugin_meta! {
     abiVersion: 1,
     "name": "毒蛇电影",
-    "version": "v0.4.1",
+    "version": "v0.4.2",
     "type": "movie",
     "package": "dushe3.app",
     "author": "grain-engine",
@@ -61,6 +61,7 @@ plugin_meta! {
             "https://www.dushe9.app:443",
             "https://www.dushe3.com:443",
             // 封面/头像所在资源主机（页面相对路径要拼到这里）。
+            "https://vres.crw279.com:443",
             "https://vres.jzxjlj.com:443",
             "https://103.39.111.180:51050",
         ],
@@ -86,10 +87,10 @@ const MIRRORS: [&str; 9] = [
 /// 资源主机列表（页面里的 `/vod1/...` 相对路径拼到它上面）。
 ///
 /// 站点前端 `resourceDomainChecker` 在**浏览器里**把 `data-original` 的相对
-/// 路径拼到 `vres.jzxjlj.com`（备用 `103.39.111.180:51050`）上——直接拿
-/// `www.dusheN.app/vod1/...` 会被 openresty 403。这两个主机都提供
-/// `/vod1/heartbeat.check`，实测两条都能取到图。
-const RESOURCE_BASES: [&str; 2] = ["https://vres.jzxjlj.com", "https://103.39.111.180:51050"];
+/// 路径拼到主域 `vres.crw279.com`（备用 `103.39.111.180:51050`）上——直接拿
+/// `www.dusheN.app/vod1/...` 会被 openresty 403；旧主域 `vres.jzxjlj.com`
+/// 已停止 DNS 解析。这里输出主域，IP 备用项由前端测速选用。
+const RESOURCE_BASES: [&str; 2] = ["https://vres.crw279.com", "https://103.39.111.180:51050"];
 
 /// 从一个已知镜像地址里取出 path 部分；不是本站域名时返回 None。
 fn mirror_prefix(url: &str) -> Option<&str> {
@@ -100,7 +101,7 @@ fn mirror_prefix(url: &str) -> Option<&str> {
 ///
 /// - 已是绝对 `http(s)://`：原样返回（站点偶尔直接给 vf CDN 的绝对地址）；
 /// - 协议相对 `//host/...`：补 `https:`；
-/// - 其余 `/vod1/...`：拼到 [RESOURCE_BASES] 主域名。
+/// - 其余 `/vod1/...`：拼到 [RESOURCE_BASES] 主域名 `vres.crw279.com`。
 fn resource_url(u: &str) -> String {
     let u = u.trim();
     if u.is_empty() {
@@ -1530,7 +1531,7 @@ mod tests {
         // 必须走 vres 资源主机。绝对地址（vf CDN）原样保留。
         assert_eq!(
             resource_url("/vod1/vod/cover/a.jpg"),
-            "https://vres.jzxjlj.com/vod1/vod/cover/a.jpg"
+            "https://vres.crw279.com/vod1/vod/cover/a.jpg"
         );
         assert_eq!(resource_url("//cdn.x/a.jpg"), "https://cdn.x/a.jpg");
         assert_eq!(

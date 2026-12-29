@@ -4,7 +4,7 @@
 播放器为 xgplayer + HLS。
 
 - package：`dushe3.app`
-- 类型：`movie`，author `grain-engine`，version `v0.4.1`
+- 类型：`movie`，author `grain-engine`，version `v0.4.2`
 
 ## 选 Rust 的原因
 
@@ -95,12 +95,13 @@ Rust PDK 堆 2 MiB、缓冲自动翻倍，且本插件额外做了窗口解析�
 ## 封面地址
 
 页面里的封面是 `/vod1/...` 相对路径，**不能直接拼站点域名**（openresty 403）——
-站点前端在浏览器里把它拼到资源主机 `vres.jzxjlj.com`（备用
-`103.39.111.180:51050`）上。插件按同样规则输出：
+站点前端 `resourceDomainChecker` 在浏览器里从主域 `vres.crw279.com`（备用
+`103.39.111.180:51050`）中选可用节点；旧主域 `vres.jzxjlj.com` 已停止 DNS 解析。
+插件按主域规则输出：
 
-- 相对路径 → `https://vres.jzxjlj.com/vod1/...`
+- 相对路径 → `https://vres.crw279.com/vod1/...`
 - 绝对地址（vf CDN）→ 原样保留
-- 资源主机不需 cookie，但带同站 Referer 更稳；两个主机都已加进
+- 资源主机不需 cookie，但带同站 Referer 更稳；新旧主域和 IP 备用项都已加进
   `permissions.net`，覆盖列表/搜索/详情三处。
 
 （2026-12 实测：5 张列表封面 + 1 张详情封面均 HTTP 200 / image\/jpeg。）
