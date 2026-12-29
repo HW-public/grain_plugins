@@ -34,6 +34,25 @@ function warmUrl(url) {
   return /^https:\/\/www\.dushe[1-5]\.app\/$/.test(url);
 }
 
+/** 首页带资源脚本标签（真实站点首页含这一行），供插件推导同目录脚本。 */
+const HOME_PAGE =
+  '<html><head><script src="https://vf.example/vod_pc_static_dsdy/js/LazyImageLoader.min.js?ver=1"></script></head><body>home</body></html>';
+
+/** 封面资源域测速相关请求（候选脚本 / HEAD 心跳），与页面抓取请求分开计数。 */
+function isResourceCheck(url) {
+  return url.includes('resourceDomainChecker.js') || url.endsWith('/vod1/heartbeat.check');
+}
+
+const DEFAULT_RESOURCE_SCRIPT =
+  'export const resourceDomainChecker = new DomainChecker({ domains: ["https://vres.crw279.com", "https://103.39.111.180:51050"], heartbeatPath: "/vod1/heartbeat.check" }).start();';
+
+function defaultResourceResponder(url) {
+  if (url.includes('resourceDomainChecker.js')) {
+    return envelope(200, DEFAULT_RESOURCE_SCRIPT);
+  }
+  return envelope(200, 'ok');
+}
+
 /** 生成接近站点真实形态的大页面（含大量脚注，直链/剧集分别落在头尾）。 */
 function bigDetailPage(episodes, fillerKb) {
   // 真实站点结构：一条线路一个 `div.episode-list`，其中平铺全部剧集锚点。
@@ -94,7 +113,7 @@ const SEARCH_PAGE =
   '<div class="title">斗罗大陆2绝世唐门</div></div></div></a></div>' +
   '<input type="hidden" name="t" value="TOKEN123"/>';
 
-async function runScenario({ input, fn = 'detail', responder, maxSteps = 200 }) {
+async function runScenario({ input, fn = 'detail', responder, resourceResponder, maxSteps = 200 }) {
   let nextHostHandle = 1;
   const calls = new Map();
   const requestedUrls = [];
@@ -122,7 +141,9 @@ async function runScenario({ input, fn = 'detail', responder, maxSteps = 200 }) 
         // 先走一次真机逻辑：850 挑战页自动求解会额外请求首页/重试，
         // 探针要显式表态，否则每次 warm 都按默认 responder 返回，可能撞上
         // 大页夹具把 ABI 堆撑爆。
-        const response = responder(call.url, call.req);
+        const response = isResourceCheck(call.url)
+          ? (resourceResponder ?? defaultResourceResponder)(call.url, call.req)
+          : responder(call.url, call.req);
         const encoded = encoder.encode(response);
         // 记录峰值缓冲需求，顺便断言窗口化确实避免了整页信封。
         usedMemory = Math.max(usedMemory, encoded.length);
@@ -190,7 +211,7 @@ const detail = await runScenario({
   fn: 'detail',
   input: '/detail/172932.html',
   responder: (url) =>
-    warmUrl(url) ? envelope(200, '<html>warm</html>') : envelope(200, DETAIL),
+    warmUrl(url) ? envelope(200, HOME_PAGE) : envelope(200, DETAIL),
 });
 if (detail.error) throw new Error(`detail error: ${detail.error}`);
 const d = JSON.parse(detail.result);
@@ -205,7 +226,7 @@ const watch = await runScenario({
   fn: 'watch',
   input: 'https://www.dushe3.app/play/172932-41-15484.html',
   responder: (url) =>
-    warmUrl(url) ? envelope(200, '<html>warm</html>') : envelope(200, PLAY),
+    warmUrl(url) ? envelope(200, HOME_PAGE) : envelope(200, PLAY),
 });
 if (watch.error) throw new Error(`watch error: ${watch.error}`);
 const w = JSON.parse(watch.result);
@@ -233,7 +254,7 @@ const watchFallback = await runScenario({
   fn: 'watch',
   input: 'https://www.dushe3.app/play/172932-35-15484.html',
   responder: (url) => {
-    if (warmUrl(url)) return envelope(200, '<html>warm</html>');
+    if (warmUrl(url)) return envelope(200, HOME_PAGE);
     if (url.endsWith('/play/172932-4-99991.html')) return envelope(200, ALT_PLAY_PAGE);
     return envelope(200, EMPTY_PLAY_PAGE);
   },
@@ -251,27 +272,35 @@ if (watchFallback.steps > 5) {
 const latest = await runScenario({
   fn: 'latest',
   input: '',
-  responder: () => envelope(200, LIST_PAGE),
+  responder: (url) => (warmUrl(url) ? envelope(200, HOME_PAGE) : envelope(200, LIST_PAGE)),
 });
 const items = JSON.parse(latest.result);
 if (items.length !== 1 || items[0].title !== '魔兽' || items[0].update !== '更新HD') {
   throw new Error(`bad list: ${latest.result}`);
 }
+if (items[0].cover !== 'https://vres.crw279.com/vod1/vod/cover/20250307/16/25/04/abc.jpg') {
+  throw new Error(`bad cover host: ${items[0].cover}`);
+}
 
-// 4) 搜索：两次 HTTP（取 t → 带 t 搜索），结果条目正确。
+// 4) 搜索：两次业务 HTTP（取 t → 带 t 搜索）+ 一次首页发现资源脚本。
 let searchHits = 0;
 const search = await runScenario({
   fn: 'search',
   input: '斗罗',
   responder: (url) => {
+    if (warmUrl(url)) return envelope(200, HOME_PAGE);
     if (!url.includes('t=')) return envelope(200, SEARCH_PAGE);
     searchHits = 1;
     return envelope(200, SEARCH_PAGE);
   },
 });
 if (search.error) throw new Error(`search error: ${search.error}`);
-if (search.requestedUrls.length !== 2) {
-  throw new Error(`search expected 2 requests, got ${search.requestedUrls.length}`);
+const searchSiteRequests = search.requestedUrls.filter((u) => !isResourceCheck(u));
+if (searchSiteRequests.length !== 3) {
+  throw new Error(`search expected 3 site requests, got ${searchSiteRequests.length}`);
+}
+if (!searchSiteRequests.some((u) => warmUrl(u))) {
+  throw new Error('search never fetched home page to discover resource script');
 }
 if (!searchHits) throw new Error('search never issued the token-signed request');
 const s = JSON.parse(search.result);
@@ -298,11 +327,17 @@ const CHALLENGE_PAGE =
 
 function challengeThen(page) {
   const seen = [];
+  let challenged = false;
   return {
     seen,
     responder: (url, req) => {
+      if (warmUrl(url)) return envelope(200, HOME_PAGE);
       seen.push(req);
-      return seen.length === 1 ? envelope(850, CHALLENGE_PAGE) : envelope(200, page);
+      if (!challenged) {
+        challenged = true;
+        return envelope(850, CHALLENGE_PAGE);
+      }
+      return envelope(200, page);
     },
   };
 }
@@ -315,15 +350,16 @@ const latestSolved = await runScenario({
   responder: latestCh.responder,
 });
 if (latestSolved.error) throw new Error(`auto-solve latest error: ${latestSolved.error}`);
-if (latestCh.seen.length !== 2) {
-  throw new Error(`auto-solve expected 2 requests, got ${latestCh.seen.length}`);
+const latestChSite = latestCh.seen;
+if (latestChSite.length !== 2) {
+  throw new Error(`auto-solve expected 2 challenge-eligible requests, got ${latestChSite.length}`);
 }
-if (latestCh.seen[0].headers?.Cookie) {
+if (latestChSite[0].headers?.Cookie) {
   throw new Error('first request must not carry a cookie');
 }
-if (latestCh.seen[1].headers?.Cookie !== EXPECT_COOKIE) {
+if (latestChSite[1].headers?.Cookie !== EXPECT_COOKIE) {
   throw new Error(
-    `retry cookie mismatch: ${latestCh.seen[1].headers?.Cookie} != ${EXPECT_COOKIE}`,
+    `retry cookie mismatch: ${latestChSite[1].headers?.Cookie} != ${EXPECT_COOKIE}`,
   );
 }
 if (JSON.parse(latestSolved.result).length !== 1) {
@@ -345,10 +381,46 @@ if (JSON.parse(detailSolved.result).episodes.length !== 40) {
   throw new Error('auto-solve detail lost episodes');
 }
 
+// 7) 封面资源域动态选择：候选来自源站 resourceDomainChecker.js；首候选心跳
+//    503 时回退到下一候选，封面 URL 使用选中候选（源站换域无需改插件默认域）。
+const NEXT_DOMAINS_JS =
+  'export const resourceDomainChecker = new DomainChecker({ domains: ["https://vres.next-one.example", "https://vres.next-two.example"], heartbeatPath: "/vod1/heartbeat.check" }).start();';
+const resourceSwitch = await runScenario({
+  fn: 'latest',
+  input: '',
+  responder: (url) =>
+    url.includes('/label/new.html')
+      ? envelope(200, LIST_PAGE)
+      : envelope(200, HOME_PAGE),
+  resourceResponder: (url) => {
+    if (url.includes('resourceDomainChecker.js')) return envelope(200, NEXT_DOMAINS_JS);
+    if (url.startsWith('https://vres.next-one.example/')) return envelope(503, '');
+    return envelope(200, 'ok');
+  },
+});
+if (resourceSwitch.error) {
+  throw new Error(`resource switch error: ${resourceSwitch.error}`);
+}
+const rsItems = JSON.parse(resourceSwitch.result);
+if (
+  rsItems[0].cover !==
+  'https://vres.next-two.example/vod1/vod/cover/20250307/16/25/04/abc.jpg'
+) {
+  throw new Error(`expected fallback resource host cover, got: ${rsItems[0].cover}`);
+}
+if (
+  !resourceSwitch.requestedUrls.includes(
+    'https://vres.next-one.example/vod1/heartbeat.check',
+  )
+) {
+  throw new Error('expected heartbeat probe on first candidate');
+}
+
 console.log(
   `dushe3 probe ok: detail=${detail.steps} steps/${episodes.length} eps; ` +
     `watch=${watch.steps} steps; watch-fallback=${watchFallback.steps} steps; ` +
-    `latest=${items.length} items; search=${s.length} items/2 reqs; ` +
+    `latest=${items.length} items; search=${s.length} items/2 site reqs; ` +
     `challenge auto-solved (fetch+fetch_around, cookie ${EXPECT_COOKIE.slice(-8)}); ` +
-    `unsolvable challenge errors cleanly; max 1 HTTP per step; peak envelope ${detail.peakEnvelope} B`,
+    `unsolvable challenge errors cleanly; resource host switched via script+heartbeat; ` +
+    `max 1 HTTP per step; peak envelope ${detail.peakEnvelope} B`,
 );

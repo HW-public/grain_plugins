@@ -35,7 +35,7 @@ use serde_json::{json, Value};
 plugin_meta! {
     abiVersion: 1,
     "name": "毒蛇电影",
-    "version": "v0.4.2",
+    "version": "v0.4.3",
     "type": "movie",
     "package": "dushe3.app",
     "author": "grain-engine",
@@ -48,8 +48,8 @@ plugin_meta! {
     capabilities: ["http", "log"],
     permissions: {
         // 站点有 dushe1..5.app 五个镜像（内容与挑战串完全一致，cookie 跨域
-        // 通用，2026-12 实测）。所有请求都拼在镜像域上；封面/直链由页面给出，
-        // 只作结果返回、不再由插件发起请求，因此无需声明。
+        // 通用，2026-12 实测）。所有页面请求都拼在镜像域上；封面候选脚本与
+        // 心跳探测由插件发起，对应主机也需列入白名单。
         net: [
             "https://www.dushe1.app:443",
             "https://www.dushe2.app:443",
@@ -60,10 +60,12 @@ plugin_meta! {
             "https://www.dushe8.app:443",
             "https://www.dushe9.app:443",
             "https://www.dushe3.com:443",
-            // 封面/头像所在资源主机（页面相对路径要拼到这里）。
+            // 封面/头像所在资源主机（页面相对路径要拼到这里）与心跳探测。
             "https://vres.crw279.com:443",
             "https://vres.jzxjlj.com:443",
             "https://103.39.111.180:51050",
+            // 站点前端 `resourceDomainChecker.js` 所在的静态资源 CDN（下发候选资源域）。
+            "https://vf.crw279.com:443",
         ],
         log: true,
     },
@@ -84,25 +86,230 @@ const MIRRORS: [&str; 9] = [
     "https://www.dushe3.com",
 ];
 
-/// 资源主机列表（页面里的 `/vod1/...` 相对路径拼到它上面）。
-///
-/// 站点前端 `resourceDomainChecker` 在**浏览器里**把 `data-original` 的相对
-/// 路径拼到主域 `vres.crw279.com`（备用 `103.39.111.180:51050`）上——直接拿
-/// `www.dusheN.app/vod1/...` 会被 openresty 403；旧主域 `vres.jzxjlj.com`
-/// 已停止 DNS 解析。这里输出主域，IP 备用项由前端测速选用。
-const RESOURCE_BASES: [&str; 2] = ["https://vres.crw279.com", "https://103.39.111.180:51050"];
-
 /// 从一个已知镜像地址里取出 path 部分；不是本站域名时返回 None。
 fn mirror_prefix(url: &str) -> Option<&str> {
     MIRRORS.iter().find_map(|m| url.strip_prefix(*m))
 }
 
-/// 把站内相对路径补成资源主机上的绝对地址（供宿主预取图片）。
+/// 源站 `resourceDomainChecker.js` 未声明 heartbeatPath 时的回退路径（相对路径，
+/// 不是站点地址）；候选域本身只从页面引用的脚本或上次成功结果取得，不再内置。
+const RESOURCE_HEARTBEAT: &str = "/vod1/heartbeat.check";
+/// wasm 内没有系统时钟：每 [RESOURCE_RECHECK_EVERY] 次封面类调用重新探测一次。
+const RESOURCE_RECHECK_EVERY: u32 = 24;
+
+struct ResourceState {
+    domains: Vec<String>,
+    heartbeat: String,
+    fastest: String,
+    checked: bool,
+    calls: u32,
+}
+
+thread_local! {
+    static RESOURCE: ::std::cell::RefCell<Option<ResourceState>> =
+        const { ::std::cell::RefCell::new(None) };
+}
+
+fn with_resource<R>(f: impl FnOnce(&mut ResourceState) -> R) -> R {
+    RESOURCE.with(|cell| {
+        let mut slot = cell.borrow_mut();
+        let st = slot.get_or_insert_with(|| ResourceState {
+            domains: Vec::new(),
+            heartbeat: RESOURCE_HEARTBEAT.to_string(),
+            fastest: String::new(),
+            checked: false,
+            calls: 0,
+        });
+        f(st)
+    })
+}
+
+fn current_resource_base() -> String {
+    with_resource(|st| st.fastest.clone())
+}
+
+/// 从源站 `resourceDomainChecker.js` 解析候选域与心跳路径。
 ///
-/// - 已是绝对 `http(s)://`：原样返回（站点偶尔直接给 vf CDN 的绝对地址）；
-/// - 协议相对 `//host/...`：补 `https:`；
-/// - 其余 `/vod1/...`：拼到 [RESOURCE_BASES] 主域名 `vres.crw279.com`。
-fn resource_url(u: &str) -> String {
+/// 形态：`new DomainChecker({ domains: ["https://a", "https://b"],
+/// heartbeatPath: "/vod1/heartbeat.check" })`；非该形态返回 None。
+fn parse_resource_script(src: &str) -> Option<(Vec<String>, Option<String>)> {
+    let key = src.find("domains")?;
+    let open = key + src[key..].find('[')?;
+    let close = open + src[open..].find(']')?;
+    let mut domains: Vec<String> = Vec::new();
+    let bytes = src.as_bytes();
+    let mut p = open + 1;
+    while p < close {
+        match bytes[p] {
+            b'"' | b'\'' => {
+                let quote = bytes[p];
+                let start = p + 1;
+                let mut end = start;
+                while end < close && bytes[end] != quote {
+                    end += 1;
+                }
+                if end >= close {
+                    break;
+                }
+                let v = src[start..end].trim().trim_end_matches('/');
+                if (v.starts_with("http://") || v.starts_with("https://"))
+                    && !domains.iter().any(|d| d == v)
+                {
+                    domains.push(v.to_string());
+                }
+                p = end + 1;
+            }
+            _ => p += 1,
+        }
+    }
+    if domains.is_empty() {
+        return None;
+    }
+    let heartbeat = src
+        .find("heartbeatPath")
+        .and_then(|i| {
+            let rest = &src[i + "heartbeatPath".len()..];
+            let colon = rest.find(':')?;
+            let after = rest[colon + 1..].trim_start();
+            let quote = *after.as_bytes().first()?;
+            if quote != b'"' && quote != b'\'' {
+                return None;
+            }
+            let body = &after[1..];
+            let end = body.find(quote as char)?;
+            Some(body[..end].to_string())
+        })
+        .filter(|h| h.starts_with('/'));
+    Some((domains, heartbeat))
+}
+
+/// 从首页 HTML 找 `LazyImageLoader.min.js` 的 script src，推导同目录的
+/// `resourceDomainChecker.js` 地址（相对路径按首页 URL 解析）。
+fn discover_resource_script_from_home(html: &str, page_url: &str) -> Option<String> {
+    let marker = "LazyImageLoader.min.js";
+    let pos = html.find(marker)?;
+    let src_pos = html[..pos].rfind("src=")?;
+    let bytes = html.as_bytes();
+    let mut p = src_pos + 4;
+    while p < bytes.len() && (bytes[p] as char).is_ascii_whitespace() {
+        p += 1;
+    }
+    let quote = *bytes.get(p)?;
+    if quote != b'"' && quote != b'\'' {
+        return None;
+    }
+    let start = p + 1;
+    let end = start + html[start..].find(quote as char)?;
+    let src = &html[start..end];
+    if !src.contains(marker) {
+        return None;
+    }
+    // 原样保留 query（缓存版本参数），只把文件名换成同目录的候选脚本。
+    let script = src.replace(marker, "resourceDomainChecker.js");
+    if script.starts_with("http://") || script.starts_with("https://") {
+        Some(script)
+    } else if let Some(rest) = script.strip_prefix("//") {
+        Some(format!("https://{}", rest))
+    } else if script.starts_with('/') {
+        Some(format!("{}{}", page_url.trim_end_matches('/'), script))
+    } else {
+        Some(format!("{}/{}", page_url.trim_end_matches('/'), script))
+    }
+}
+
+async fn fetch_resource_script() -> Option<String> {
+    let ua = format!("{{\"User-Agent\":{}}}", serde_json::to_string(UA).unwrap());
+    // 不内置脚本地址：从当前可用镜像首页里 LazyImageLoader.min.js 的 script
+    // 标签推导同目录 resourceDomainChecker.js；站点换静态 CDN/前缀时自动跟上。
+    let home = format!("{}/", base());
+    let html = fetch(&home, "resourceDomainChecker").await.ok()?;
+    let url = discover_resource_script_from_home(&html, &home)?;
+    let resp = grain_pdk::http("GET", &url, &ua, "").await.ok()?;
+    if (200..400).contains(&resp.status) && parse_resource_script(&resp.body).is_some() {
+        Some(resp.body)
+    } else {
+        None
+    }
+}
+
+async fn resource_heartbeat_ok(url: &str) -> bool {
+    let headers = format!(
+        "{{\"User-Agent\":{},\"Cache-Control\":\"no-cache\",\"Pragma\":\"no-cache\"}}",
+        serde_json::to_string(UA).unwrap()
+    );
+    match grain_pdk::http("HEAD", url, &headers, "").await {
+        Ok(resp) => (200..400).contains(&resp.status),
+        Err(_) => false,
+    }
+}
+
+/// 选当前可用资源域作为封面基址（对应源站前端 `resourceDomainChecker`）：
+/// 周期性从首页发现并重读源站候选脚本，再按候选顺序 HEAD 心跳探测，取第一个
+/// 可用候选；全部不可用时沿用上次成功结果，从未成功过则返回空串（调用方输出
+/// 相对路径，不猜域名）。
+async fn ensure_resource_base() -> String {
+    let should_check = with_resource(|st| {
+        st.calls += 1;
+        !st.checked || st.calls % RESOURCE_RECHECK_EVERY == 0
+    });
+    if !should_check {
+        return current_resource_base();
+    }
+    if let Some(script) = fetch_resource_script().await {
+        if let Some((domains, heartbeat)) = parse_resource_script(&script) {
+            with_resource(|st| {
+                st.domains = domains;
+                if let Some(hb) = heartbeat {
+                    st.heartbeat = hb;
+                }
+            });
+        }
+    }
+    let (bases, heartbeat) = with_resource(|st| (st.domains.clone(), st.heartbeat.clone()));
+    let mut chosen: Option<String> = None;
+    for base in &bases {
+        let probe = format!("{}{}", base, heartbeat);
+        if resource_heartbeat_ok(&probe).await {
+            chosen = Some(base.clone());
+            break;
+        }
+    }
+    with_resource(|st| {
+        st.checked = true;
+        if let Some(b) = chosen {
+            if st.fastest != b {
+                grain_pdk::log(
+                    grain_pdk::LogLevel::Info,
+                    &format!("[dushe3] resource host -> {}", b),
+                );
+            }
+            st.fastest = b;
+        } else if st.fastest.is_empty() {
+            // 从未成功过：有候选就先用首个候选（与源站 DomainChecker 初始值一致）。
+            if let Some(first) = st.domains.first() {
+                st.fastest = first.clone();
+            }
+        } else if !st.domains.is_empty() && !st.domains.contains(&st.fastest) {
+            // 源站换了一批全新候选且本次全部探测失败：保留上次成功域。
+        }
+    });
+    let (fastest, cand_count) = with_resource(|st| (st.fastest.clone(), st.domains.len()));
+    grain_pdk::log(
+        grain_pdk::LogLevel::Info,
+        &format!(
+            "[dushe3] resource check: base={} ({} candidates)",
+            if fastest.is_empty() {
+                "<none>"
+            } else {
+                &fastest
+            },
+            cand_count
+        ),
+    );
+    fastest
+}
+
+fn resource_url_with_base(u: &str, base: &str) -> String {
     let u = u.trim();
     if u.is_empty() {
         return String::new();
@@ -113,10 +320,23 @@ fn resource_url(u: &str) -> String {
     if let Some(rest) = u.strip_prefix("//") {
         return format!("https://{}", rest);
     }
-    if u.starts_with('/') {
-        return format!("{}{}", RESOURCE_BASES[0], u);
+    if base.is_empty() {
+        // 候选脚本与心跳都没拿到结果：宁可返回相对路径，也不猜一个域名。
+        return u.to_string();
     }
-    format!("{}/{}", RESOURCE_BASES[0], u)
+    if u.starts_with('/') {
+        return format!("{}{}", base, u);
+    }
+    format!("{}/{}", base, u)
+}
+
+/// 把站内相对路径补成资源主机上的绝对地址（供宿主预取图片）。
+///
+/// - 已是绝对 `http(s)://`：原样返回（站点偶尔直接给 CDN 的绝对地址）；
+/// - 协议相对 `//host/...`：补 `https:`；
+/// - 其余 `/vod1/...`：拼到当前选中的资源基址（由源站脚本 + 心跳动态选出）。
+fn resource_url(u: &str) -> String {
+    resource_url_with_base(u, &current_resource_base())
 }
 
 /// 把任意形态的站内地址归一成 path（用于换镜像重建 URL）。
@@ -983,6 +1203,7 @@ async fn do_latest(page: u32) -> Result<Value> {
             format!("/show/1-----{}.html", page)
         };
         let html = fetch(&format!("{}{}", b, path), "latest").await?;
+        ensure_resource_base().await;
         Ok(Value::Array(parse_items(&html, b)))
     })
     .await
@@ -1018,6 +1239,7 @@ async fn do_search(kw: &str) -> Result<Value> {
             grain_pdk::urlencode(kw)
         );
         let html = fetch(&url, "search").await?;
+        ensure_resource_base().await;
         Ok(Value::Array(parse_search(&html, b)))
     })
     .await
@@ -1035,6 +1257,7 @@ async fn do_detail(url: &str) -> Result<Value> {
         async move {
             let target = format!("{}/detail/{}.html", b, id);
             let html = fetch_around(&target, "detail", "episode-list").await?;
+            ensure_resource_base().await;
             Ok(map_detail(&html, &id, b))
         }
     })
@@ -1526,12 +1749,72 @@ mod tests {
     }
 
     #[test]
+    fn resource_script_parses_candidates_and_heartbeat() {
+        let src = r#"import { DomainChecker } from "./DomainChecker.min.js";
+export const resourceDomainChecker = new DomainChecker({
+  domains: [
+    "https://vres.crw279.com/",
+    "https://cdn-next.example:8443",
+    "https://vres.crw279.com",
+  ],
+  heartbeatPath: "/vod1/heartbeat.check",
+}).start();"#;
+        let (domains, hb) = parse_resource_script(src).unwrap();
+        assert_eq!(
+            domains,
+            vec![
+                "https://vres.crw279.com".to_string(),
+                "https://cdn-next.example:8443".to_string()
+            ]
+        );
+        assert_eq!(hb.as_deref(), Some("/vod1/heartbeat.check"));
+        assert!(parse_resource_script("var x = 1;").is_none());
+        assert!(parse_resource_script("domains: []").is_none());
+    }
+
+    #[test]
+    fn resource_script_discovered_from_homepage_script_tag() {
+        let html = r#"<script src="https://vf.crw279.com/vod_pc_static_dsdy/js/LazyImageLoader.min.js?ver=2342423"></script>"#;
+        assert_eq!(
+            discover_resource_script_from_home(html, "https://www.dushe3.app/").as_deref(),
+            Some(
+                "https://vf.crw279.com/vod_pc_static_dsdy/js/resourceDomainChecker.js?ver=2342423"
+            )
+        );
+        let rel = r#"<script src="/static/js/LazyImageLoader.min.js"></script>"#;
+        assert_eq!(
+            discover_resource_script_from_home(rel, "https://www.dushe3.app/").as_deref(),
+            Some("https://www.dushe3.app/static/js/resourceDomainChecker.js")
+        );
+        assert!(
+            discover_resource_script_from_home("<html></html>", "https://www.dushe3.app/")
+                .is_none()
+        );
+    }
+
+    #[test]
+    fn resource_url_uses_selected_base() {
+        assert_eq!(
+            resource_url_with_base("/vod1/a.jpg", "https://cdn-next.example"),
+            "https://cdn-next.example/vod1/a.jpg"
+        );
+        assert_eq!(
+            resource_url_with_base("https://vf.example/x.png", "https://cdn-next.example"),
+            "https://vf.example/x.png"
+        );
+    }
+
+    #[test]
     fn covers_use_resource_host() {
         // 页面里的封面是 /vod1/... 相对路径；直接拼站点域名会 403，
-        // 必须走 vres 资源主机。绝对地址（vf CDN）原样保留。
+        // 必须走选出的资源主机。绝对地址（vf CDN）原样保留。
         assert_eq!(
-            resource_url("/vod1/vod/cover/a.jpg"),
+            resource_url_with_base("/vod1/vod/cover/a.jpg", "https://vres.crw279.com"),
             "https://vres.crw279.com/vod1/vod/cover/a.jpg"
+        );
+        assert_eq!(
+            resource_url_with_base("/vod1/vod/cover/a.jpg", ""),
+            "/vod1/vod/cover/a.jpg"
         );
         assert_eq!(resource_url("//cdn.x/a.jpg"), "https://cdn.x/a.jpg");
         assert_eq!(

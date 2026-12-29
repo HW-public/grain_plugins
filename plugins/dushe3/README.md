@@ -4,7 +4,7 @@
 播放器为 xgplayer + HLS。
 
 - package：`dushe3.app`
-- 类型：`movie`，author `grain-engine`，version `v0.4.2`
+- 类型：`movie`，author `grain-engine`，version `v0.4.3`
 
 ## 选 Rust 的原因
 
@@ -95,16 +95,23 @@ Rust PDK 堆 2 MiB、缓冲自动翻倍，且本插件额外做了窗口解析�
 ## 封面地址
 
 页面里的封面是 `/vod1/...` 相对路径，**不能直接拼站点域名**（openresty 403）——
-站点前端 `resourceDomainChecker` 在浏览器里从主域 `vres.crw279.com`（备用
-`103.39.111.180:51050`）中选可用节点；旧主域 `vres.jzxjlj.com` 已停止 DNS 解析。
-插件按主域规则输出：
+站点前端 `resourceDomainChecker` 在浏览器里拉取候选资源域并对 `/vod1/heartbeat.check`
+做 HEAD 心跳测速，再把相对路径拼到可用节点上。插件 `v0.4.3` 起按同一思路选域：
 
-- 相对路径 → `https://vres.crw279.com/vod1/...`
-- 绝对地址（vf CDN）→ 原样保留
-- 资源主机不需 cookie，但带同站 Referer 更稳；新旧主域和 IP 备用项都已加进
-  `permissions.net`，覆盖列表/搜索/详情三处。
+- **候选域来源**：不内置任何封面域名。从当前可用镜像首页的 `LazyImageLoader.min.js`
+  script 标签推导同目录的 `resourceDomainChecker.js`（站点换静态 CDN/前缀时自动跟上），
+  解析其中的 `domains` 与 `heartbeatPath`。脚本/首页都拿不到时保留上次成功选出的域名，
+  从未成功过则先返回相对路径、不猜域名。
+- **选优**：依次对各候选发 `HEAD {候选}{heartbeatPath}`，取首个 2xx~3xx 响应的候选；
+  全部失败时沿用上次选中的候选（首次默认第一个候选）。
+- **缓存与复检**：结果保存在插件实例内；wasm 内无时钟，按调用次数每 24 次封面类
+  调用（`latest`/`search`/`detail`）复检一次，`watch` 不触发封面测速。
+- 每次 `step()` 最多发起一个 HTTP（测速与探测均串行 `await`），不破坏宿主的逐次轮询预算。
+- 输出规则：相对路径 → 当前选中资源域 + 相对路径；绝对地址（vf CDN）→ 原样保留。
+- `permissions.net` 仍列出当前已知的资源域名与静态 CDN `vf.crw279.com`（沙箱白名单
+  必须显式声明）；若源站后续启用全新候选域名，需要同步追加白名单后再发版。
 
-（2026-12 实测：5 张列表封面 + 1 张详情封面均 HTTP 200 / image\/jpeg。）
+旧主域 `vres.jzxjlj.com` 已停止 DNS 解析，插件不再输出旧域。
 
 ## 多线路（重要）
 
