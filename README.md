@@ -72,9 +72,9 @@ cd pdk-as && npm ci
 | 实现 | package | name | version | wasm 文件 |
 | --- | --- | --- | --- | --- |
 | Rust | `dushe3.app` | 毒蛇电影 | v0.4.4 | `plugin_dushe3_rust.wasm` |
-| TS | `360zy.com.ts` | 360资源 (TS) | v0.0.6 | `plugin_360zy_ts.wasm` |
+| TS | `360zy.com.ts` | 360资源 (TS) | v0.0.7 | `plugin_360zy_ts.wasm` |
 | TS | `kankanya.me` | 看看鸭 | v0.1.3 | `plugin_kankanya_ts.wasm` |
-| TS | `monkey-flix.com` | 猴影工坊 | v0.1.2 | `plugin_monkey_ts.wasm` |
+| TS | `monkey-flix.com` | 猴影工坊 | v0.1.3 | `plugin_monkey_ts.wasm` |
 | TS | `qqys01.com` | 千千影视 | v0.2.0 | `plugin_qqys_ts.wasm` |
 | TS | `vdm8.com` | V动漫 | v1.1.1 | `plugin_vdm8_ts.wasm` |
 
