@@ -24,7 +24,7 @@ export * from "../../../pdk-as/src/index";
 // capabilities 需覆盖模块实际 import 的 grain 能力（PDK 的 export * 让
 // http/log/xpath/crypto 六个 import 全部保留在产物里）。
 setMeta(
-  '{"name":"360资源 (TS)","version":"v0.0.5","type":"bangumi","package":"360zy.com.ts","author":"hualiong","lang":"zh-cn","webSite":"https://360zy.com","icon":"https://360zy.com/template/360zy.com/picture/icon_shouluziyuan.png","nsfw":false,' +
+  '{"name":"360资源 (TS)","version":"v0.0.6","type":"bangumi","package":"360zy.com.ts","author":"hualiong","lang":"zh-cn","webSite":"https://360zy.com","icon":"https://360zy.com/template/360zy.com/picture/icon_shouluziyuan.png","nsfw":false,' +
     '"abiVersion":1,' +
     '"capabilities":["http","log","xpath","crypto"],' +
     '"permissions":{"net":[' +
@@ -289,6 +289,59 @@ abstract class VodFetchTask extends Task {
   }
 }
 
+/// 采集 API 的 type/type_id 参数实测不生效（恒返回最新 20 条），
+/// 因此分类列表改抓站内 HTML：/vodtype/<id>/page/<p>.html
+/// （1=电影，3=综艺），表格行 <tr><td><a href="/voddetail/ID.html">标题</a>...
+function parseCategoryHtml(html: string): string {
+  let out = "[";
+  let first = true;
+  const seen: string[] = [];
+  let from = 0;
+  while (true) {
+    const tr = html.indexOf("<tr>", from);
+    if (tr < 0) break;
+    from = tr + 4;
+    const end = html.indexOf("</tr>", tr);
+    if (end < 0) break;
+    const row = html.substring(tr, end);
+    const aAt = row.indexOf('<a href="/voddetail/');
+    if (aAt < 0) continue;
+    const hrefStart = aAt + 9;
+    const hrefEnd = row.indexOf('"', hrefStart);
+    if (hrefEnd < 0) continue;
+    const href = row.substring(hrefStart, hrefEnd);
+    if (href.length < 16 || href.indexOf(".html", href.length - 5) < 0) continue;
+    const id = href.substring(11, href.length - 5);
+    if (id.length == 0 || seen.indexOf(id) >= 0) continue;
+    const gt = row.indexOf(">", hrefEnd);
+    const lt = gt >= 0 ? row.indexOf("</a>", gt) : -1;
+    if (lt < 0) continue;
+    const title = row.substring(gt + 1, lt).trim();
+    if (title.length == 0) continue;
+    seen.push(id);
+    let update = "";
+    const td = row.indexOf('class="tdtime"');
+    if (td >= 0) {
+      const tdGt = row.indexOf(">", td);
+      if (tdGt >= 0) {
+        let p = tdGt + 1;
+        while (p < row.length && (row.charAt(p) == " " || row.charAt(p) == "\t")) p++;
+        let q = p;
+        while (q < row.length && row.charAt(q) != "<" && row.charAt(q) != " ") q++;
+        update = row.substring(p, q);
+      }
+    }
+    if (!first) out += ",";
+    first = false;
+    out +=
+      '{"title":' + jsonQuote(title) +
+      ',"url":' + jsonQuote(id) +
+      ',"cover":""' +
+      ',"update":' + jsonQuote(update) + "}";
+  }
+  return out + "]";
+}
+
 class LatestTask extends VodFetchTask {
   page: i32;
 
@@ -306,6 +359,76 @@ class LatestTask extends VodFetchTask {
     const out = mapList(v);
     if (out == null) return this.fail("plugin", "invalid maccms response")!;
     return out;
+  }
+}
+
+/// 分类页同样走多域名串行故障转移（与 VodFetchTask 同语义）。
+class CategoryTask extends Task {
+  cat: string;
+  typeId: string;
+  page: i32;
+  attempt: i32 = 0;
+  call: HostCall | null = null;
+  lastErr: string = "no domain attempted";
+
+  constructor(cat0: string, page: i32) {
+    super();
+    const cat = cat0.trim();
+    this.cat = cat;
+    this.page = page < 1 ? 1 : page;
+    this.typeId = cat == "电影" ? "1" : cat == "综艺" ? "3" : "";
+  }
+
+  startNext(): string | null {
+    if (this.typeId.length == 0) {
+      return this.fail("plugin", "unknown category: " + this.cat);
+    }
+    if (this.attempt >= DOMAINS.length) {
+      return this.fail("plugin", "all 360zy domains failed, last: " + this.lastErr);
+    }
+    const domain = DOMAINS[this.attempt];
+    const path = "/vodtype/" + this.typeId + "/page/" + this.page.toString() + ".html";
+    this.call = httpGet("https://" + domain + path);
+    return null;
+  }
+
+  step(): string | null {
+    if (this.call == null) return this.startNext();
+    const call = this.call!;
+    const resp = call.poll();
+    if (resp == null) return null;
+    this.call = null;
+
+    const domain = DOMAINS[this.attempt];
+    const v = parseJson(resp);
+    if (v == null) {
+      this.lastErr = domain + ": invalid response";
+      log(2, "[360zy] " + this.lastErr);
+      this.attempt++;
+      return this.startNext();
+    }
+    const codeV = v.get("code");
+    if (codeV != null) {
+      const msgV = v.get("message");
+      this.lastErr = domain + ": " +
+        (msgV != null && msgV.isString() ? msgV.asString() : codeV.asString());
+      log(2, "[360zy] " + this.lastErr);
+      this.attempt++;
+      return this.startNext();
+    }
+    const statusV = v.get("status");
+    const bodyV = v.get("body");
+    const status = statusV != null && statusV.isNumber()
+      ? <i32>statusV.asNumber()
+      : -1;
+    const body = bodyV != null && bodyV.isString() ? bodyV.asString() : "";
+    if (status != 200 || body.indexOf("/voddetail/") < 0) {
+      this.lastErr = domain + ": HTTP " + status.toString();
+      log(2, "[360zy] " + this.lastErr);
+      this.attempt++;
+      return this.startNext();
+    }
+    return parseCategoryHtml(body);
   }
 }
 
@@ -379,6 +502,10 @@ class WatchTask extends Task {
 
 export function latest(page: i32): i32 {
   return spawn(new LatestTask(page));
+}
+
+export function category(catPtr: i32, page: i32): i32 {
+  return spawn(new CategoryTask(readCstr(catPtr), page));
 }
 
 export function search(kwPtr: i32): i32 {

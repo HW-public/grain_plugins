@@ -35,7 +35,7 @@ use serde_json::{json, Value};
 plugin_meta! {
     abiVersion: 1,
     "name": "毒蛇电影",
-    "version": "v0.4.3",
+    "version": "v0.4.4",
     "type": "movie",
     "package": "dushe3.app",
     "author": "grain-engine",
@@ -1209,6 +1209,32 @@ async fn do_latest(page: u32) -> Result<Value> {
     .await
 }
 
+/// 分类入口：仅「综艺纪录」（兼容别名「综艺」）。
+/// 第 1 页取 /channel/4.html（综艺+纪录聚合，60 条）；
+/// 第 2 页起取 /show/4-----<page>.html（同频道分页）。
+async fn do_category(cat: &str, page: u32) -> Result<Value> {
+    let cat = cat.trim();
+    if cat != "综艺纪录" && cat != "综艺" {
+        return Ok(json!({
+            "code": "plugin",
+            "message": format!("unknown category: {}", cat),
+        }));
+    }
+    let p = if page < 1 { 1 } else { page };
+    warm_cookie().await;
+    with_mirror("category", |b| async move {
+        let path = if p <= 1 {
+            "/channel/4.html".to_string()
+        } else {
+            format!("/show/4-----{}.html", p)
+        };
+        let html = fetch(&format!("{}{}", b, path), "category").await?;
+        ensure_resource_base().await;
+        Ok(Value::Array(parse_items(&html, b)))
+    })
+    .await
+}
+
 async fn do_search(kw: &str) -> Result<Value> {
     let kw = kw.trim();
     if kw.is_empty() {
@@ -1342,6 +1368,11 @@ fn result(src: &str) -> Value {
 #[plugin_fn]
 pub async fn latest(page: u32) -> Result<Value> {
     do_latest(page).await
+}
+
+#[plugin_fn]
+pub async fn category(cat: String, page: u32) -> Result<Value> {
+    do_category(&cat, page).await
 }
 
 #[plugin_fn]

@@ -4,7 +4,7 @@
 行为与 Rust 原版一致（无差异）。
 
 - package：`360zy.com.ts`（沿用历史 package id，保持已安装用户的更新关系）
-- 类型：`bangumi`，author `hualiong`，version `v0.0.4`
+- 类型：`bangumi`，author `hualiong`，version `v0.0.6`
 
 ## 构建
 
@@ -24,6 +24,10 @@ bash pdk-as/build.sh plugins/360zy/ts/index.ts plugins/360zy/ts/build/plugin_360
   360zy3.com）串行故障转移，响应 200 且 body 以 `{` 开头才算成功。
   成功后从响应 `Date` 头推导东九区小时（0 归一为 24）缓存 `h`，供后续请求复用。
   返回 `[{"title","url","cover","update"}]`，`url` 为 `vod_id` 字符串。
+- **category(cat, page)**：采集 API 的 `type/type_id` 参数实测不生效，
+  分类改抓站内 HTML `/vodtype/<id>/page/<page>.html`（电影=1、综艺=3），
+  同 14 域名故障转移，返回与 `latest` 同形状的 `[{"title","url","cover":"","update"}]`
+  （`url` 为 `vod_id` 字符串，`update` 为更新时间）；未知分类返回 `plugin` 错误。
 - **search(kw)**：关键词空白时等价 `latest(1)`（含 `h` 缓存与刷新）；
   否则请求 `&wd={urlencode(kw)}&pg=1`（ABI v0.2 只传 keyword，页码固定 1）。
 - **detail(id)**：请求 `&ids={urlencode(id)}&pg=1`，同域名故障转移。

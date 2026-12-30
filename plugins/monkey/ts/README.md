@@ -6,7 +6,7 @@
 无二次解析，是本仓库里接入最干净的综合影视站。
 
 - package：`monkey-flix.com`
-- 类型：`bangumi`，author `grain-engine`，version `v0.1.1`
+- 类型：`bangumi`，author `grain-engine`，version `v0.1.2`
 
 ## 构建
 
@@ -67,6 +67,7 @@ Astro devalue 序列化：每个字段是 `[0, value]`）：
 | 调用 | 行为 |
 | --- | --- |
 | `latest(page)` | `/browse?page=<N>`（page<1 归一 1），返回 `[{"title","url","cover","update":""}]` |
+| `category(cat, page)` | 电影 `/browse?type=1&page=<N>`、综艺 `/browse?type=3&page=<N>`，同形状数组；未知分类返回 `plugin` 错误 |
 | `search(kw)` | 空白退化为 `latest(1)`；否则 `/search?q=`，同形状数组 |
 | `detail(url)` | 入参绝对 URL、`/watch/<id>` 或裸数字 id；返回 `{"title","cover","description","episodes","playlines"}`，`episodes[].url` **就是 m3u8 直链** |
 | `watch(url)` | episodes 的 url 已是直链，原样返回 `{"url":<直链>,"headers":{...}}`；若误传 `/watch` 页则在插件内抓页取首集直链 |

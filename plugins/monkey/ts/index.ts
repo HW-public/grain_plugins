@@ -25,7 +25,7 @@ import { urlencode } from "../../../pdk-as/src/util/urlencode";
 export * from "../../../pdk-as/src/index";
 
 setMeta(
-  '{"name":"猴影工坊","version":"v0.1.1","type":"bangumi","package":"monkey-flix.com","author":"grain-engine","lang":"zh-cn","webSite":"https://monkey-flix.com","icon":"https://cdn.liumingye.cn/imgur/tFb8H0A.png","nsfw":false,' +
+  '{"name":"猴影工坊","version":"v0.1.2","type":"bangumi","package":"monkey-flix.com","author":"grain-engine","lang":"zh-cn","webSite":"https://monkey-flix.com","icon":"https://cdn.liumingye.cn/imgur/tFb8H0A.png","nsfw":false,' +
     '"abiVersion":1,' +
     '"capabilities":["http","log","xpath","crypto"],' +
     '"permissions":{"net":["https://monkey-flix.com:443"],' +
@@ -416,6 +416,29 @@ class LatestTask extends PageTask {
   }
 }
 
+/// 分类入口：/browse?type=<id>&page=<p>（1=电影片，3=综艺片）。
+class CategoryTask extends PageTask {
+  cat: string;
+  constructor(cat0: string, page: i32) {
+    const cat = cat0.trim();
+    const p = page < 1 ? 1 : page;
+    let typeId = "";
+    if (cat == "电影") typeId = "1";
+    else if (cat == "综艺") typeId = "3";
+    super(typeId.length == 0 ? "" : BASE + "/browse?type=" + typeId + "&page=" + p.toString());
+    this.cat = cat;
+  }
+  step(): string | null {
+    if (this.url.length == 0) {
+      return this.fail("plugin", "unknown category: " + this.cat);
+    }
+    return super.step();
+  }
+  parse(body: string): string | null {
+    return parseCards(body);
+  }
+}
+
 class SearchTask extends PageTask {
   kw: string;
   constructor(kw0: string) {
@@ -575,6 +598,10 @@ class WatchTask extends Task {
 
 export function latest(page: i32): i32 {
   return spawn(new LatestTask(page));
+}
+
+export function category(catPtr: i32, page: i32): i32 {
+  return spawn(new CategoryTask(readCstr(catPtr), page));
 }
 
 export function search(kwPtr: i32): i32 {

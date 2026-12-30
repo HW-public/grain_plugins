@@ -3,7 +3,7 @@
 maccms 模板站点 + 定制播放器的 HTML 抓取实现，ABI v1，纯 http/log/crypto 能力。
 
 - package：`kankanya.me`
-- 类型：`bangumi`，author `grain-engine`，version `v0.1.2`
+- 类型：`bangumi`，author `grain-engine`，version `v0.1.3`
 
 ## 构建
 
@@ -52,6 +52,8 @@ bash pdk-as/build.sh plugins/kankanya/ts/index.ts plugins/kankanya/ts/build/plug
 - **latest(page)**：`/show/-----------.html`（第 1 页）或
   `/show/--------{N}---.html`。返回 `[{"title","url","cover","update"}]`，
   `url` 为详情页绝对地址。
+- **category(cat, page)**：电影 `/type/dianying.html`、综艺 `/type/zongyi.html`，
+  第 2 页起 `/type/<slug>_<page>.html`；含人机验证解锁，返回与 `latest` 同形状数组。
 - **search(kw)**：关键词空白时等价 `latest(1)`；否则
   `/search/<urlencoded kw>-------------.html`（固定第 1 页）。
 - **detail(url)**：接受详情页绝对地址、`/detail/<id>.html` 或裸 `<id>`。

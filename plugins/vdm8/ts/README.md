@@ -5,7 +5,7 @@
 `indexOf` 线性扫描。
 
 - package：`vdm8.com`
-- 类型：`bangumi`，author `grain-engine`，version `v1.1.0`
+- 类型：`bangumi`，author `grain-engine`，version `v1.1.1`
 - 编码：UTF-8；请求需桌面 UA，响应 header 额外带 `Referer: https://www.vdm8.com/`
 
 ## 构建
@@ -70,6 +70,7 @@ bash pdk-as/build.sh plugins/vdm8/ts/index.ts \
 | 调用 | 行为 |
 | --- | --- |
 | `latest(page)` | 请求动漫分类第 `page` 页（`page < 1` 归一为 1），返回 `[{"title","url","cover","update"}]`；`url` 是详情页绝对地址 |
+| `category(cat, page)` | 电影 `/vod/show/id/20/page/<N>.html`、综艺 `/vod/show/id/22/page/<N>.html`，同形状数组；未知分类返回 `plugin` 错误 |
 | `search(kw)` | 请求搜索页，返回与 `latest` 同形状的条目数组；空白关键词退化为最新页第 1 页 |
 | `detail(url)` | 入参为绝对详情 URL 或 `/vod/detail/id/<slug>.html`；返回 `{"title","cover","description","episodes":[{"title","url"}]}`，`episodes[].url` 为剧集绝对地址 |
 | `watch(url)` | 入参为剧集绝对 URL；返回 `{"url":<player_aaaa.url>,"headers":{"User-Agent":..., "Referer":"https://www.vdm8.com/"}}`；`player_aaaa` 缺失、JSON 非法或 `url` 为空时返回 `plugin` 错误；若 `url` 不是媒体直链（如 ffzy 的 `/share/` 分享页），自动按同集依次尝试 sid 1..8 的其它线路，取第一个 `.m3u8`/`.mp4` 直链 |

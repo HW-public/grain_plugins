@@ -29,7 +29,7 @@ export * from "../../../pdk-as/src/index";
 // （https://www.vdm8.com，默认 443）；播放直链由宿主播放器拉取，不经过
 // 插件 HTTP 能力。capabilities 覆盖 PDK 产物里实际保留的 grain import。
 setMeta(
-  '{"name":"V动漫","version":"v1.1.0","type":"bangumi","package":"vdm8.com","author":"grain-engine","lang":"zh-cn","webSite":"https://www.vdm8.com","icon":"https://www.vdm8.com/template/a_0001/images/favicon.png","nsfw":false,' +
+  '{"name":"V动漫","version":"v1.1.1","type":"bangumi","package":"vdm8.com","author":"grain-engine","lang":"zh-cn","webSite":"https://www.vdm8.com","icon":"https://www.vdm8.com/template/a_0001/images/favicon.png","nsfw":false,' +
     '"abiVersion":1,' +
     '"capabilities":["http","log","xpath","crypto"],' +
     '"permissions":{"net":["https://www.vdm8.com:443"],' +
@@ -623,6 +623,35 @@ class LatestTask extends PageTask {
   }
 }
 
+/// 分类入口：/vod/show/id/<type>/page/<p>.html（20=电影，22=综艺）。
+class CategoryTask extends PageTask {
+  cat: string;
+  constructor(cat0: string, page: i32) {
+    const cat = cat0.trim();
+    const p = page < 1 ? 1 : page;
+    let typeId = "";
+    if (cat == "电影") typeId = "20";
+    else if (cat == "综艺") typeId = "22";
+    super(
+      typeId.length == 0
+        ? ""
+        : BASE + "/vod/show/id/" + typeId + "/page/" + p.toString() + ".html",
+    );
+    this.cat = cat;
+  }
+
+  step(): string | null {
+    if (this.url.length == 0) {
+      return this.fail("plugin", "unknown category: " + this.cat);
+    }
+    return super.step();
+  }
+
+  parse(body: string): string | null {
+    return parseListItems(body);
+  }
+}
+
 class SearchTask extends PageTask {
   kw: string;
 
@@ -765,6 +794,10 @@ class WatchTask extends Task {
 
 export function latest(page: i32): i32 {
   return spawn(new LatestTask(page));
+}
+
+export function category(catPtr: i32, page: i32): i32 {
+  return spawn(new CategoryTask(readCstr(catPtr), page));
 }
 
 export function search(kwPtr: i32): i32 {
