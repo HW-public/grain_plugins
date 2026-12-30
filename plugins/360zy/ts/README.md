@@ -4,7 +4,7 @@
 行为与 Rust 原版一致（无差异）。
 
 - package：`360zy.com.ts`（沿用历史 package id，保持已安装用户的更新关系）
-- 类型：`bangumi`，author `hualiong`，version `v0.0.6`
+- 类型：`bangumi`，author `hualiong`，version `v0.0.7`
 
 ## 构建
 
@@ -26,7 +26,13 @@ bash pdk-as/build.sh plugins/360zy/ts/index.ts plugins/360zy/ts/build/plugin_360
   返回 `[{"title","url","cover","update"}]`，`url` 为 `vod_id` 字符串。
 - **category(cat, page)**：采集 API 的 `type/type_id` 参数实测不生效，
   分类改抓站内 HTML `/vodtype/<id>/page/<page>.html`（电影=1、综艺=3），
-  同 14 域名故障转移，返回与 `latest` 同形状的 `[{"title","url","cover":"","update"}]`
+  同 14 域名故障转移。分类页表格行只有 `vod_id`/标题/更新时间、不含封面，
+  因此解析出 id 列表后按每批 5 条发 API
+  `?ac=detail&pg=1&pagesize=5&ids={id1,...}` 按 `vod_id` 批量补 `vod_pic`
+  （整页 50 条一次取回约 470KB，wasm 线性内存会顶过宿主 16MiB 上限 trap；
+  分批单次约 100KB）。响应不整包 `parseJson`，直接在宿主信封原文上扫
+  `vod_pic`/`vod_id`；补封面失败不阻断，返回空 cover。
+  返回与 `latest` 同形状的 `[{"title","url","cover","update"}]`
   （`url` 为 `vod_id` 字符串，`update` 为更新时间）；未知分类返回 `plugin` 错误。
 - **search(kw)**：关键词空白时等价 `latest(1)`（含 `h` 缓存与刷新）；
   否则请求 `&wd={urlencode(kw)}&pg=1`（ABI v0.2 只传 keyword，页码固定 1）。
