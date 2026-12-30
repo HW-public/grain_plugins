@@ -6,7 +6,7 @@
 无二次解析，是本仓库里接入最干净的综合影视站。
 
 - package：`monkey-flix.com`
-- 类型：`bangumi`，author `grain-engine`，version `v0.1.2`
+- 类型：`bangumi`，author `grain-engine`，version `v0.1.3`
 
 ## 构建
 
@@ -34,6 +34,12 @@ bash pdk-as/build.sh plugins/monkey/ts/index.ts plugins/monkey/ts/build/plugin_m
 ```
 
 标题取 `<h4>` 文本；封面取第一个 `<img src>`；`alt` 末尾带「海报」后缀仅作兜底。
+
+封面图床说明：站点把封面分在 `fffgood.com`、`pic.feifeixiang.com`、
+`web.feifeiacc.vip` 三个镜像域名上（同一套 maccms 后台，`/upload/vod/`
+路径通用）。前两个国内不可达（连接超时 / TLS 被重置），插件统一把
+`cover` 改写到可达域名 `web.feifeiacc.vip`（列表/搜索卡片与详情
+`vod_pic` 两处），路径与查询参数原样保留。
 
 ### 搜索
 

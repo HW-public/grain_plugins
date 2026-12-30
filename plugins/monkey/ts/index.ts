@@ -25,7 +25,7 @@ import { urlencode } from "../../../pdk-as/src/util/urlencode";
 export * from "../../../pdk-as/src/index";
 
 setMeta(
-  '{"name":"猴影工坊","version":"v0.1.2","type":"bangumi","package":"monkey-flix.com","author":"grain-engine","lang":"zh-cn","webSite":"https://monkey-flix.com","icon":"https://cdn.liumingye.cn/imgur/tFb8H0A.png","nsfw":false,' +
+  '{"name":"猴影工坊","version":"v0.1.3","type":"bangumi","package":"monkey-flix.com","author":"grain-engine","lang":"zh-cn","webSite":"https://monkey-flix.com","icon":"https://cdn.liumingye.cn/imgur/tFb8H0A.png","nsfw":false,' +
     '"abiVersion":1,' +
     '"capabilities":["http","log","xpath","crypto"],' +
     '"permissions":{"net":["https://monkey-flix.com:443"],' +
@@ -178,6 +178,25 @@ function absolutize(u0: string): string {
   return BASE + "/" + u;
 }
 
+// 封面图床：本站 SSR 页把封面分发在 fffgood.com / pic.feifeixiang.com /
+// web.feifeiacc.vip 三个镜像域名上，前两个国内不可达（连接超时 /
+// TLS 被重置），后一个可达且三者为同一套 maccms 后台（同 /upload/vod/
+// 路径全量可取）。封面统一改到可达镜像域，路径与查询参数保留。
+const COVER_HOST = "web.feifeiacc.vip";
+
+function rewriteCoverHost(u0: string): string {
+  const u = u0.trim();
+  if (u.length == 0) return "";
+  const scheme = u.indexOf("://");
+  if (scheme < 0) return u;
+  const hostStart = scheme + 3;
+  let hostEnd = u.indexOf("/", hostStart);
+  if (hostEnd < 0) hostEnd = u.length;
+  const host = u.substring(hostStart, hostEnd).toLowerCase();
+  if (host != "fffgood.com" && host != "pic.feifeixiang.com") return u;
+  return u.substring(0, hostStart) + COVER_HOST + u.substring(hostEnd);
+}
+
 function isMediaUrl(u: string): bool {
   const lower = u.toLowerCase();
   return lower.indexOf(".m3u8") >= 0 || lower.indexOf(".mp4") >= 0;
@@ -243,6 +262,7 @@ function parseCards(html: string): string {
       const seg = block.substring(imgAt);
       const src = attrValueFrom(seg, 0, "src");
       if (src.length > 0 && src.indexOf("no_image") < 0) cover = absolutize(src);
+      if (cover.length > 0) cover = rewriteCoverHost(cover);
     }
 
     // 年份：卡片里 <span class="shrink-0">2026</span> 之类，非必需，留空
@@ -494,7 +514,7 @@ class DetailTask extends PageTask {
     }
 
     let title = cleanText(fieldVal(movieObj, "vod_name"));
-    const cover = fieldVal(movieObj, "vod_pic");
+    const cover = rewriteCoverHost(fieldVal(movieObj, "vod_pic"));
     // vod_content 数据源自带二级实体（&nbsp; 等）与可能的标签，清一次。
     const description = cleanText(fieldVal(movieObj, "vod_content"));
     const playUrlRaw = fieldVal(movieObj, "vod_play_url");
