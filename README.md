@@ -235,6 +235,14 @@ bash scripts/build_dist.sh
 - `scripts/probe_dushe3.mjs`：毒蛇电影每步最多一个 HTTP、1 MiB 以上页面走窗口解析、
   850 挑战页给出明确错误。
 
+另有 `scripts/probe_live.mjs`：线上调试工具，不参与打包门禁。它让插件直接请求
+真实网站，打印每次请求与插件结果，用于新插件开发或站点改版后排查：
+
+```bash
+node scripts/probe_live.mjs <插件.wasm> <latest|category|search|detail|watch> [参数...]
+# 例：node scripts/probe_live.mjs plugins/moguvodw/ts/build/plugin_moguvodw_ts.wasm search 斗破
+```
+
 `scripts/build_dist.sh` 会自动探测 `python3` / `python` / `py`
 （Windows Git Bash 下 `python3` 可能是应用商店占位符，脚本会实际执行一次确认）。
 脚本同时检查 `node` / `npx` 与 `pdk-as/node_modules/.bin/asc`，任一缺失都会明确报错并提示
