@@ -936,24 +936,29 @@ class WatchTask extends Task {
     this.candidates = buildCandidates(u);
   }
 
+  startNext(): string | null {
+    if (this.idx >= this.candidates.length) {
+      log(2, "[netflixgc] no playable source for " + this.url);
+      return this.fail("plugin", "no playable source found", this.url);
+    }
+    this.call = httpGet(this.candidates[this.idx], REQ_HEADERS);
+    this.idx++;
+    return null;
+  }
+
   step(): string | null {
     if (this.url.length == 0) return this.fail("plugin", "watch url required");
     if (isMediaUrl(this.url)) {
       return '{"url":' + jsonQuote(this.url) + ',"headers":' + REQ_HEADERS + "}";
     }
-    if (this.call == null) {
-      if (this.idx >= this.candidates.length) {
-        log(2, "[netflixgc] no playable source for " + this.url);
-        return this.fail("plugin", "no playable source found", this.url);
-      }
-      this.call = httpGet(this.candidates[this.idx], REQ_HEADERS);
-      return null;
-    }
+    // 失败转移必须在同一 step 内同步发起下一个请求：poll 已把宿主结果
+    // 消费掉，此时返回 null 且无在途调用会被宿主泵判成「无宿主工作挂起」。
+    if (this.call == null) return this.startNext();
+
     const resp = this.call!.poll();
     if (resp == null) return null;
     this.call = null;
-    const cur = this.candidates[this.idx];
-    this.idx++;
+    const cur = this.candidates[this.idx - 1];
 
     const env = parseHostEnvelope(resp);
     if (env.valid && env.hasStatus && env.status >= 200 && env.status < 400) {
@@ -976,7 +981,7 @@ class WatchTask extends Task {
         log(2, "[netflixgc] player_aaaa not found (" + cur + ")");
       }
     }
-    return null;
+    return this.startNext();
   }
 }
 
