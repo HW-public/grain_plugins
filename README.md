@@ -212,9 +212,11 @@ bash scripts/build_dist.sh
 
 产物写入 `dist/`：Rust 1 + TS 4（dushe3 / 360zy / kankanya / monkey / vdm8）共五个 wasm、
 `manifest.json`、`public.hex`。`dist/` 每次构建前清空。
-打包前会运行两个探针，失败即阻断发布：
+打包前会运行三个探针，失败即阻断发布：
 
 - `scripts/probe_vdm8_watch.mjs`：V 动漫多线路 `watch`，每次 `step()` 最多一个 HTTP；
+- `scripts/probe_360zy_category.mjs`：360 资源分类 `category` 走 `ajax/data` JSON 接口，
+  单次请求、多域名故障转移、未知分类返回 `plugin` 错误；
 - `scripts/probe_dushe3.mjs`：毒蛇电影每步最多一个 HTTP、1 MiB 以上页面走窗口解析、
   850 挑战页给出明确错误。
 

@@ -359,6 +359,15 @@ class CategoryTask extends Task {
       this.attempt++;
       return this.startNext();
     }
+    const codeV = v.get("code");
+    if (codeV != null) {
+      const msgV = v.get("message");
+      this.lastErr = domain + ": " +
+        (msgV != null && msgV.isString() ? msgV.asString() : codeV.asString());
+      log(2, "[360zy] " + this.lastErr);
+      this.attempt++;
+      return this.startNext();
+    }
     const statusV = v.get("status");
     const bodyV = v.get("body");
     const status = statusV != null && statusV.isNumber()
@@ -378,11 +387,11 @@ class CategoryTask extends Task {
       this.attempt++;
       return this.startNext();
     }
-    const codeV = data.get("code");
-    if (codeV != null && codeV.isNumber() && <i32>codeV.asNumber() != 1) {
+    const dataCodeV = data.get("code");
+    if (dataCodeV != null && dataCodeV.isNumber() && <i32>dataCodeV.asNumber() != 1) {
       const msgV = data.get("msg");
       this.lastErr = domain + ": " +
-        (msgV != null && msgV.isString() ? msgV.asString() : "code " + codeV.asString());
+        (msgV != null && msgV.isString() ? msgV.asString() : "code " + dataCodeV.asString());
       log(2, "[360zy] " + this.lastErr);
       this.attempt++;
       return this.startNext();

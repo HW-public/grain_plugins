@@ -84,6 +84,12 @@ echo "==> vdm8 watch state-machine probe"
 node "$ROOT/scripts/probe_vdm8_watch.mjs" \
     "$ROOT/plugins/vdm8/ts/build/plugin_vdm8_ts.wasm"
 
+# 360资源分类探针：category 走 ajax/data JSON 接口，校验单次请求、
+# 多域名故障转移与未知分类错误。
+echo "==> 360zy category state-machine probe"
+node "$ROOT/scripts/probe_360zy_category.mjs" \
+    "$ROOT/plugins/360zy/ts/build/plugin_360zy_ts.wasm"
+
 # dushe3 探针：每步最多一个 HTTP + 1 MiB 以上页面走窗口解析 + 850 挑战页
 # 给出明确错误。这三条任一回归都会让插件在真机上直接失败。
 echo "==> dushe3 state-machine probe"

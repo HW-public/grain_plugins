@@ -14,14 +14,13 @@
 bash pdk-as/build.sh plugins/360zy/ts/index.ts plugins/360zy/ts/build/plugin_360zy_ts.wasm
 ```
 
-产物：`plugins/360zy/ts/build/plugin_360zy_ts.wasm`（约 46 KB）。
+产物：`plugins/360zy/ts/build/plugin_360zy_ts.wasm`（约 51 KB）。
 
 ## 行为
 
 - **latest(page)**：请求
   `https://{domain}/api.php/provide/vod?ac=detail&pg={page}(&h={cachedH})`，
-  7 个域名（360zy.com / .net / .top / .tv / 360zy1.com / 360zy2.com /
-  360zy3.com）串行故障转移，响应 200 且 body 以 `{` 开头才算成功。
+  14 个域名（360zy.com / .net / .top / .tv / 360zy1~10.com）串行故障转移，响应 200 且 body 以 `{` 开头才算成功。
   成功后从响应 `Date` 头推导东九区小时（0 归一为 24）缓存 `h`，供后续请求复用。
   返回 `[{"title","url","cover","update"}]`，`url` 为 `vod_id` 字符串。
 - **category(cat, page)**：`GET https://{domain}/index.php/ajax/data?mid=1&tid={tid}&page={page}&limit=20`
