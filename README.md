@@ -22,10 +22,15 @@ grain_plugins/
 ├── delisted.json              # 已下架插件记录（package/name/reason），写进清单 delisted[]
 ├── plugins/                   # 插件目录：一个插件一个目录，语言是实现子目录
 │   ├── 360zy/ts/              # 360资源（TS），入口 index.ts
+│   ├── 77dpw/ts/              # 66大片网（TS），入口 index.ts
 │   ├── dushe3/rust/           # 毒蛇电影（Rust），Cargo.toml + src/lib.rs
+│   ├── jisuzhuiju/ts/         # 极速追剧（TS），入口 index.ts
 │   ├── kankanya/ts/           # 看看鸭（TS），入口 index.ts
+│   ├── moguvodw/ts/           # 蘑菇影视（TS），入口 index.ts
 │   ├── monkey/ts/             # 猴影工坊（TS），入口 index.ts
-│   └── vdm8/ts/               # V动漫（TS），入口 index.ts
+│   ├── netflixgc/ts/          # 奈飞工厂（TS），入口 index.ts
+│   ├── vdm8/ts/               # V动漫（TS），入口 index.ts
+│   └── yingjietv/ts/          # 映界（TS），入口 index.ts
 ├── pdk-as/                    # AssemblyScript PDK（build.sh + src/ + probe/ + selftest/）
 ├── scripts/build_dist.sh      # 构建 → 签名 → 生成 manifest.json
 ├── .github/workflows/release.yml        # v* tag → 版本 Release（唯一发布入口）
@@ -41,7 +46,7 @@ TS 插件不依赖 `grain_engine` 仓库，PDK 就在本仓库的 `pdk-as/`。
 
 ## TypeScript / AssemblyScript 插件
 
-仓库内置一套面向 ABI v0.2 的 AssemblyScript PDK 与五个 TS 插件：
+仓库内置一套面向 ABI v0.2 的 AssemblyScript PDK 与九个 TS 插件：
 
 ```
 grain_plugins/
@@ -54,9 +59,14 @@ grain_plugins/
 │   └── README.md              # PDK 用法、模块表、ABI 约定
 └── plugins/
     ├── 360zy/ts/              # 360资源（TS），入口 index.ts
+    ├── 77dpw/ts/              # 66大片网（TS），入口 index.ts
+    ├── jisuzhuiju/ts/         # 极速追剧（TS），入口 index.ts
     ├── kankanya/ts/           # 看看鸭（TS），入口 index.ts
+    ├── moguvodw/ts/           # 蘑菇影视（TS），入口 index.ts
     ├── monkey/ts/             # 猴影工坊（TS），入口 index.ts
-    └── vdm8/ts/               # V动漫（TS），入口 index.ts
+    ├── netflixgc/ts/          # 奈飞工厂（TS），入口 index.ts
+    ├── vdm8/ts/               # V动漫（TS），入口 index.ts
+    └── yingjietv/ts/          # 映界（TS），入口 index.ts
 ```
 
 构建前置：Node.js 20+（`npx` 随 npm 提供）。首次构建先安装 PDK 依赖：
@@ -72,9 +82,14 @@ cd pdk-as && npm ci
 | --- | --- | --- | --- | --- |
 | Rust | `dushe3.app` | 毒蛇电影 | v0.4.5 | `plugin_dushe3_rust.wasm` |
 | TS | `360zy.com.ts` | 360资源 (TS) | v0.0.8 | `plugin_360zy_ts.wasm` |
+| TS | `77dpw.vip` | 66大片网 | v0.0.1 | `plugin_77dpw_ts.wasm` |
+| TS | `jisuzhuiju.com` | 极速追剧 | v0.0.1 | `plugin_jisuzhuiju_ts.wasm` |
 | TS | `kankanya.me` | 看看鸭 | v0.1.3 | `plugin_kankanya_ts.wasm` |
+| TS | `moguvodw.com` | 蘑菇影视 | v0.1.0 | `plugin_moguvodw_ts.wasm` |
 | TS | `monkey-flix.com` | 猴影工坊 | v0.1.3 | `plugin_monkey_ts.wasm` |
+| TS | `netflixgc.com` | 奈飞工厂 | v0.1.0 | `plugin_netflixgc_ts.wasm` |
 | TS | `vdm8.com` | V动漫 | v1.1.1 | `plugin_vdm8_ts.wasm` |
+| TS | `yingjietv.com` | 映界 | v0.0.1 | `plugin_yingjietv_ts.wasm` |
 
 `360zy.com.ts` 保留 `.ts` 后缀作为 package id，避免已安装该包的用户失去更新关系。
 
@@ -210,7 +225,7 @@ TAG=v0.1.0-local \
 bash scripts/build_dist.sh
 ```
 
-产物写入 `dist/`：Rust 1 + TS 4（dushe3 / 360zy / kankanya / monkey / vdm8）共五个 wasm、
+产物写入 `dist/`：Rust 1 + TS 9（dushe3 / 360zy / 77dpw / jisuzhuiju / kankanya / moguvodw / monkey / netflixgc / vdm8 / yingjietv）共十个 wasm、
 `manifest.json`、`public.hex`。`dist/` 每次构建前清空。
 打包前会运行三个探针，失败即阻断发布：
 
@@ -238,7 +253,7 @@ git push origin v0.1.0
 
 1. 若同名 Release 已存在直接失败（版本不可变，修正必须打新 tag）；
 2. 检出源码、安装依赖、从 secret 写出签名私钥；
-3. 执行 `scripts/build_dist.sh`，构建全部插件（当前 Rust 1 + TS 5）；
+3. 执行 `scripts/build_dist.sh`，构建全部插件（当前 Rust 1 + TS 9）；
 4. 校验 `manifest.versioned == true`、`distVersion == tag`；
 5. 自动生成发布说明：与上一个 `v*` tag 之间的提交列表 + 本版插件版本/哈希表；
 6. 发布到该 tag 的 Release，附件为 `dist/*`。
@@ -276,7 +291,7 @@ App 从 `releases/latest/download/manifest.json` 拉取最新版本清单，清�
 
 `grain_plugins` is the plugin distribution repository for the grain engine. Plugin sources
 live under `plugins/`, with Rust and TypeScript/AssemblyScript implementations built by the
-same pipeline. All six current artifacts (one Rust, five TS) are compiled to wasm,
+same pipeline. All ten current artifacts (one Rust, nine TS) are compiled to wasm,
 hashed with SHA-256, signed with Ed25519 over the UTF-8 message
 `{package}|{version}|{sha256}`, and published as GitHub Release assets alongside a
 `manifest.json` (schema 1). Hosts fetch
