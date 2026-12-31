@@ -19,6 +19,7 @@ grain_plugins/
 ├── Cargo.toml                 # Rust workspace（members 指向 plugins/*/rust）
 ├── .cargo/config.toml         # crates.io 镜像 + Windows 下 rust-lld 链接器
 ├── keys/public.hex            # 签名公钥（32 字节 hex，单行）
+├── delisted.json              # 已下架插件记录（package/name/reason），写进清单 delisted[]
 ├── plugins/                   # 插件目录：一个插件一个目录，语言是实现子目录
 │   ├── 360zy/ts/              # 360资源（TS），入口 index.ts
 │   ├── dushe3/rust/           # 毒蛇电影（Rust），Cargo.toml + src/lib.rs
@@ -116,6 +117,9 @@ Rust 插件按目录自动发现：元数据来自 `plugin_meta!` 写入的 wasm
       "sha256": "<64 位小写 hex>",
       "signature": "<128 位小写 hex>"
     }
+  ],
+  "delisted": [
+    {"package": "qqys01.com", "name": "千千影视", "reason": "站点域名失效"}
   ]
 }
 ```
@@ -135,9 +139,12 @@ Rust 插件按目录自动发现：元数据来自 `plugin_meta!` 写入的 wasm
 | `url` | Release 下载地址（`.../releases/download/<TAG>/<file>`） |
 | `sha256` | wasm 文件的 SHA-256，小写 hex |
 | `signature` | 对签名消息的 Ed25519 签名，小写 hex（64 字节） |
+| `delisted[]` | 已下架插件记录（来自仓库根 `delisted.json`：`package` / `name` / `reason`）；不再构建/分发，仅供已装旧版的宿主显示「已下架」并引导卸载 |
 
 `distVersion`/`versioned`/`commit` 等新增字段只供展示与排障；宿主只用
-`plugins[]` 里的字段判更新和验签，旧宿主读到多余字段会自动忽略。
+`plugins[]` 里的字段判更新和验签，`delisted[]` 为可选字段（旧宿主读到会忽略）。
+已下架插件的源码已删除，只需把记录保留在 `delisted.json` 里；同一 package
+同时出现在 `plugins[]` 与 `delisted[]` 会被构建脚本拒绝。
 
 ## 签名规则
 

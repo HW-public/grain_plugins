@@ -226,6 +226,36 @@ with open(entries_path, encoding="utf-8") as fh:
             "signature": signature,
         })
 
+# 已下架清单（仓库根 delisted.json）：不再参与构建/分发，但清单里保留记录，
+# 供已安装旧版本的用户在扩展管理里看到「已下架」并卸载。
+delisted = []
+delisted_path = os.path.join(repo, "delisted.json")
+if os.path.exists(delisted_path):
+    try:
+        with open(delisted_path, encoding="utf-8") as fh:
+            raw_delisted = json.load(fh)
+    except json.JSONDecodeError as e:
+        sys.exit(f"error: invalid delisted.json: {e}")
+    if not isinstance(raw_delisted, list):
+        sys.exit("error: delisted.json must be a JSON array")
+    seen_delisted = set()
+    for entry in raw_delisted:
+        if not isinstance(entry, dict):
+            sys.exit("error: delisted.json entries must be objects")
+        d_package = str(entry.get("package", "")).strip()
+        if not d_package:
+            sys.exit("error: delisted.json entry missing package")
+        if d_package in seen_delisted:
+            sys.exit(f"error: duplicate package in delisted.json: {d_package}")
+        if d_package in seen_packages:
+            sys.exit(f"error: package both built and delisted: {d_package}")
+        seen_delisted.add(d_package)
+        delisted.append({
+            "package": d_package,
+            "name": str(entry.get("name", "")),
+            "reason": str(entry.get("reason", "")),
+        })
+
 manifest = {
     "schema": 1,
     "distVersion": tag,
@@ -236,6 +266,7 @@ manifest = {
     "subject": subject,
     "generatedAt": datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
     "plugins": plugins,
+    "delisted": delisted,
 }
 
 with open(out_path, "w", encoding="utf-8", newline="\n") as fh:
