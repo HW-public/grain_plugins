@@ -24,7 +24,6 @@ grain_plugins/
 │   ├── dushe3/rust/           # 毒蛇电影（Rust），Cargo.toml + src/lib.rs
 │   ├── kankanya/ts/           # 看看鸭（TS），入口 index.ts
 │   ├── monkey/ts/             # 猴影工坊（TS），入口 index.ts
-│   ├── qqys/ts/               # 千千影视（TS），入口 index.ts
 │   └── vdm8/ts/               # V动漫（TS），入口 index.ts
 ├── pdk-as/                    # AssemblyScript PDK（build.sh + src/ + probe/ + selftest/）
 ├── scripts/build_dist.sh      # 构建 → 签名 → 生成 manifest.json
@@ -56,7 +55,6 @@ grain_plugins/
     ├── 360zy/ts/              # 360资源（TS），入口 index.ts
     ├── kankanya/ts/           # 看看鸭（TS），入口 index.ts
     ├── monkey/ts/             # 猴影工坊（TS），入口 index.ts
-    ├── qqys/ts/               # 千千影视（TS），入口 index.ts
     └── vdm8/ts/               # V动漫（TS），入口 index.ts
 ```
 
@@ -75,7 +73,6 @@ cd pdk-as && npm ci
 | TS | `360zy.com.ts` | 360资源 (TS) | v0.0.7 | `plugin_360zy_ts.wasm` |
 | TS | `kankanya.me` | 看看鸭 | v0.1.3 | `plugin_kankanya_ts.wasm` |
 | TS | `monkey-flix.com` | 猴影工坊 | v0.1.3 | `plugin_monkey_ts.wasm` |
-| TS | `qqys01.com` | 千千影视 | v0.2.0 | `plugin_qqys_ts.wasm` |
 | TS | `vdm8.com` | V动漫 | v1.1.1 | `plugin_vdm8_ts.wasm` |
 
 `360zy.com.ts` 保留 `.ts` 后缀作为 package id，避免已安装该包的用户失去更新关系。
@@ -206,7 +203,7 @@ TAG=v0.1.0-local \
 bash scripts/build_dist.sh
 ```
 
-产物写入 `dist/`：Rust 1 + TS 5（dushe3 / 360zy / kankanya / monkey / qqys / vdm8）共六个 wasm、
+产物写入 `dist/`：Rust 1 + TS 4（dushe3 / 360zy / kankanya / monkey / vdm8）共五个 wasm、
 `manifest.json`、`public.hex`。`dist/` 每次构建前清空。
 打包前会运行两个探针，失败即阻断发布：
 
