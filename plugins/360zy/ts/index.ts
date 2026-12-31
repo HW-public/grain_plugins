@@ -24,7 +24,7 @@ export * from "../../../pdk-as/src/index";
 // capabilities 需覆盖模块实际 import 的 grain 能力（PDK 的 export * 让
 // http/log/xpath/crypto 六个 import 全部保留在产物里）。
 setMeta(
-  '{"name":"360资源 (TS)","version":"v0.0.7","type":"bangumi","package":"360zy.com.ts","author":"hualiong","lang":"zh-cn","webSite":"https://360zy.com","icon":"https://360zy.com/template/360zy.com/picture/icon_shouluziyuan.png","nsfw":false,' +
+  '{"name":"360资源 (TS)","version":"v0.0.8","type":"bangumi","package":"360zy.com.ts","author":"hualiong","lang":"zh-cn","webSite":"https://360zy.com","icon":"https://360zy.com/template/360zy.com/picture/icon_shouluziyuan.png","nsfw":false,' +
     '"abiVersion":1,' +
     '"capabilities":["http","log","xpath","crypto"],' +
     '"permissions":{"net":[' +
@@ -309,217 +309,39 @@ class LatestTask extends VodFetchTask {
   }
 }
 
-/// 反转义一层 JSON 字符串转义（\" \\ \/ \n \r \t \b \f \uXXXX）。
-function decodeEscaped(s: string): string {
-  if (s.indexOf("\\") < 0) return s;
-  let out = "";
-  let i = 0;
-  while (i < s.length) {
-    const c = s.charCodeAt(i);
-    if (c == 92 && i + 1 < s.length) {
-      const n = s.charCodeAt(i + 1);
-      i += 2;
-      if (n == 110) out += "\n";
-      else if (n == 114) out += "\r";
-      else if (n == 116) out += "\t";
-      else if (n == 98) out += "\b";
-      else if (n == 102) out += "\f";
-      else if (n == 117 && i + 4 <= s.length) {
-        let u = 0;
-        let ok = true;
-        for (let h = 0; h < 4; h++) {
-          const hc = s.charCodeAt(i + h);
-          let v = -1;
-          if (hc >= 48 && hc <= 57) v = hc - 48;
-          else if (hc >= 97 && hc <= 102) v = hc - 87;
-          else if (hc >= 65 && hc <= 70) v = hc - 55;
-          if (v < 0) { ok = false; break; }
-          u = (u << 4) | v;
-        }
-        if (ok) { out += String.fromCharCode(u); i += 4; }
-        else out += "\\u";
-      } else out += String.fromCharCode(n);
-      continue;
-    }
-    out += String.fromCharCode(c);
-    i++;
-  }
-  return out;
-}
-
-/// 采集 API 的 type/type_id 参数实测不生效（恒返回最新 20 条），
-/// 因此分类列表改抓站内 HTML：/vodtype/<id>/page/<p>.html
-/// （1=电影，3=综艺），表格行 <tr><td><a href="/voddetail/ID.html">标题</a>...
-/// 页面表格没有封面图：解析出 id 列表后，用 API `ac=detail&pg=1&pagesize=N&ids=...`
-/// 按 vod_id 批量补 vod_pic。
-/// 分类页同样走多域名串行故障转移；第二阶段的补封面失败不阻断，返回已解析条目。
+/// 分类入口：`GET /index.php/ajax/data?mid=1&tid=<id>&page=<p>&limit=20`。
+/// 2026-12-31 实测：父分类 tid 直接生效（1=电影，3=综艺），响应即列表 JSON，
+/// 字段含 vod_id/vod_name/vod_pic/vod_remarks，无需再抓 HTML 表格或批量补封面。
+/// （provide/vod 的 t 参数只认子分类 id，父分类 1/2/3 返回 total 0。）
 class CategoryTask extends Task {
   cat: string;
-  typeId: string;
+  tid: string;
   page: i32;
   attempt: i32 = 0;
   call: HostCall | null = null;
   lastErr: string = "no domain attempted";
-
-  /// 第二次请求（API 批量取封面）状态：分类页解析出条目后才设置。
-  ids: string[] = [];
-  titles: string[] = [];
-  updates: string[] = [];
-  covers: string[] = [];
-  apiDone: bool = false;
-  /// 补封面用域名（沿用分类页成功的那个域名）。
-  apiDomain: string = DOMAINS[0];
-  batchStart: i32 = 0;
-  batchEnd: i32 = 0;
-  /// 每批条数：50 条整页响应约 470KB，整包载入会把 wasm 线性内存顶过
-  /// 宿主 16MiB 上限（实测 trap）；每批 5 条单次响应约 100KB。
-  batchSize: i32 = 5;
 
   constructor(cat0: string, page: i32) {
     super();
     const cat = cat0.trim();
     this.cat = cat;
     this.page = page < 1 ? 1 : page;
-    this.typeId = cat == "电影" ? "1" : cat == "综艺" ? "3" : "";
+    this.tid = cat == "电影" ? "1" : cat == "综艺" ? "3" : "";
   }
 
   startNext(): string | null {
-    if (this.typeId.length == 0) {
+    if (this.tid.length == 0) {
       return this.fail("plugin", "unknown category: " + this.cat);
     }
     if (this.attempt >= DOMAINS.length) {
       return this.fail("plugin", "all 360zy domains failed, last: " + this.lastErr);
     }
     const domain = DOMAINS[this.attempt];
-    const path = "/vodtype/" + this.typeId + "/page/" + this.page.toString() + ".html";
-    this.call = httpGet("https://" + domain + path);
-    return null;
-  }
-
-  /// 发下一批 API 补封面请求；批次做完返回最终结果 JSON。
-  nextBatch(): string | null {
-    if (this.batchStart >= this.ids.length) return this.buildResult();
-    const end0 = this.batchStart + this.batchSize;
-    const end = end0 < this.ids.length ? end0 : this.ids.length;
-    let idList = "";
-    for (let i = this.batchStart; i < end; i++) {
-      if (i > this.batchStart) idList += ",";
-      idList += this.ids[i];
-    }
     this.call = httpGet(
-      "https://" + this.apiDomain + "/api.php/provide/vod?ac=detail&pg=1&pagesize=" +
-        (end - this.batchStart).toString() + "&ids=" + idList,
+      "https://" + domain + "/index.php/ajax/data?mid=1&tid=" + this.tid +
+        "&page=" + this.page.toString() + "&limit=20",
     );
-    this.batchEnd = end;
     return null;
-  }
-
-  /// 分类页 HTML 解析：id/title/update 列；封面在页面表格里没有，
-  /// 由后续 API `ids` 批量补充。
-  parseHtml(html: string): void {
-    const seen: string[] = [];
-    let from = 0;
-    while (true) {
-      const tr = html.indexOf("<tr>", from);
-      if (tr < 0) break;
-      from = tr + 4;
-      const end = html.indexOf("</tr>", tr);
-      if (end < 0) break;
-      const row = html.substring(tr, end);
-      const aAt = row.indexOf('<a href="/voddetail/');
-      if (aAt < 0) continue;
-      const hrefStart = aAt + 9;
-      const hrefEnd = row.indexOf('"', hrefStart);
-      if (hrefEnd < 0) continue;
-      const href = row.substring(hrefStart, hrefEnd);
-      if (href.length < 16 || href.indexOf(".html", href.length - 5) < 0) continue;
-      const id = href.substring(11, href.length - 5);
-      if (id.length == 0 || seen.indexOf(id) >= 0) continue;
-      const gt = row.indexOf(">", hrefEnd);
-      const lt = gt >= 0 ? row.indexOf("</a>", gt) : -1;
-      if (lt < 0) continue;
-      const title = row.substring(gt + 1, lt).trim();
-      if (title.length == 0) continue;
-      seen.push(id);
-      let update = "";
-      const td = row.indexOf('class="tdtime"');
-      if (td >= 0) {
-        const tdGt = row.indexOf(">", td);
-        if (tdGt >= 0) {
-          let p = tdGt + 1;
-          while (p < row.length && (row.charAt(p) == " " || row.charAt(p) == "\t")) p++;
-          let q = p;
-          while (q < row.length && row.charAt(q) != "<" && row.charAt(q) != " ") q++;
-          update = row.substring(p, q);
-        }
-      }
-      this.ids.push(id);
-      this.titles.push(title);
-      this.updates.push(update);
-    }
-  }
-
-  /// 用 API `ac=detail&ids=...` 返回的列表按 vod_id 补封面（按顺序对齐）。
-  /// 不做整包 `parseJson`：整页 50 条详情约 470KB，建 JsonValue 树会把
-  /// 线性内存顶过宿主 16MiB 上限而 trap；这里直接在宿主信封原文上扫描
-  /// 每个 `vod_pic` 的值，并从其前面最近的 `vod_id` 取 id。
-  /// 传入的是宿主信封 `{"status":..,"body":"<json 转义>",..}`：body 里
-  /// `"` 写成 `\"`、`/` 写成 `\/`（信封层），值内的 `\"` 结束分隔。
-  mergeCovers(resp: string): void {
-    const picKey = '\\"vod_pic\\":\\"';
-    const idKey = '\\"vod_id\\":';
-    let pos = 0;
-    while (true) {
-      const p = resp.indexOf(picKey, pos);
-      if (p < 0) break;
-      const s = p + picKey.length;
-      let e = s;
-      while (e < resp.length) {
-        const c = resp.charCodeAt(e);
-        if (c == 92) {
-          // 信封层：`\"` 是值的结束引号；其它 `\\`、`\/` 属于值内容。
-          if (e + 1 < resp.length && resp.charCodeAt(e + 1) == 34) break;
-          e += 2;
-          continue;
-        }
-        if (c == 34) break;
-        e++;
-      }
-      if (e >= resp.length) break;
-      pos = e + 2;
-      const raw = resp.substring(s, e);
-      // raw 形如 `https:\\/\\/www...`：一层 decode 是内层 JSON 文本
-      // `https:\/\/www...`，再一层才是真实 URL。
-      const cover = decodeEscaped(decodeEscaped(raw));
-      if (cover.length == 0) continue;
-
-      const back = resp.lastIndexOf(idKey, p);
-      if (back < 0) continue;
-      let k = back + idKey.length;
-      let ke = k;
-      while (ke < p && resp.charCodeAt(ke) >= 48 && resp.charCodeAt(ke) <= 57) ke++;
-      if (ke <= k) continue;
-      const id = resp.substring(k, ke);
-      for (let i = 0; i < this.ids.length; i++) {
-        if (this.ids[i] == id) {
-          this.covers[i] = cover;
-          break;
-        }
-      }
-    }
-  }
-
-  buildResult(): string {
-    let out = "[";
-    for (let i = 0; i < this.ids.length; i++) {
-      if (i > 0) out += ",";
-      out +=
-        '{"title":' + jsonQuote(this.titles[i]) +
-        ',"url":' + jsonQuote(this.ids[i]) +
-        ',"cover":' + jsonQuote(this.covers[i]) +
-        ',"update":' + jsonQuote(this.updates[i]) + "}";
-    }
-    return out + "]";
   }
 
   step(): string | null {
@@ -530,27 +352,9 @@ class CategoryTask extends Task {
     this.call = null;
 
     const domain = DOMAINS[this.attempt];
-
-    // 第二阶段：API 分批取封面（任何失败都不阻断，返回已解析的条目）。
-    // 直接扫描宿主信封原文，不整包 parseJson（见 mergeCovers 注释）。
-    if (this.apiDone) {
-      this.mergeCovers(resp);
-      this.batchStart = this.batchEnd;
-      return this.nextBatch();
-    }
-
     const v = parseJson(resp);
     if (v == null) {
       this.lastErr = domain + ": invalid response";
-      log(2, "[360zy] " + this.lastErr);
-      this.attempt++;
-      return this.startNext();
-    }
-    const codeV = v.get("code");
-    if (codeV != null) {
-      const msgV = v.get("message");
-      this.lastErr = domain + ": " +
-        (msgV != null && msgV.isString() ? msgV.asString() : codeV.asString());
       log(2, "[360zy] " + this.lastErr);
       this.attempt++;
       return this.startNext();
@@ -561,21 +365,31 @@ class CategoryTask extends Task {
       ? <i32>statusV.asNumber()
       : -1;
     const body = bodyV != null && bodyV.isString() ? bodyV.asString() : "";
-    if (status != 200 || body.indexOf("/voddetail/") < 0) {
+    if (status != 200 || !startsWithJsonObject(body)) {
       this.lastErr = domain + ": HTTP " + status.toString();
       log(2, "[360zy] " + this.lastErr);
       this.attempt++;
       return this.startNext();
     }
-    this.parseHtml(body);
-    if (this.ids.length == 0) return "[]";
-    this.apiDone = true;
-    this.apiDomain = domain;
-    this.attempt = 0;
-    this.covers = [];
-    for (let i = 0; i < this.ids.length; i++) this.covers.push("");
-    this.batchStart = 0;
-    return this.nextBatch();
+    const data = parseJson(body);
+    if (data == null) {
+      this.lastErr = domain + ": invalid ajax/data response";
+      log(2, "[360zy] " + this.lastErr);
+      this.attempt++;
+      return this.startNext();
+    }
+    const codeV = data.get("code");
+    if (codeV != null && codeV.isNumber() && <i32>codeV.asNumber() != 1) {
+      const msgV = data.get("msg");
+      this.lastErr = domain + ": " +
+        (msgV != null && msgV.isString() ? msgV.asString() : "code " + codeV.asString());
+      log(2, "[360zy] " + this.lastErr);
+      this.attempt++;
+      return this.startNext();
+    }
+    const out = mapList(data);
+    if (out == null) return this.fail("plugin", "invalid ajax/data response")!;
+    return out;
   }
 }
 
