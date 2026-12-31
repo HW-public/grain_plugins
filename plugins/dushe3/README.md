@@ -4,7 +4,7 @@
 播放器为 xgplayer + HLS。
 
 - package：`dushe3.app`
-- 类型：`movie`，author `grain-engine`，version `v0.4.4`
+- 类型：`movie`，author `grain-engine`，version `v0.4.5`
 
 ## 选 Rust 的原因
 
@@ -75,7 +75,7 @@ Rust PDK 堆 2 MiB、缓冲自动翻倍，且本插件额外做了窗口解析�
 | 调用 | 行为 |
 | --- | --- |
 | `latest(page)` | `page<=1` → `/label/new.html`；否则 `/show/1-----<page>.html`。返回 `[{"title","url","cover","update"}]` |
-| `category(cat, page)` | 仅「综艺纪录」（兼容别名「综艺」）：`page<=1` → `/channel/4.html`（综艺+纪录聚合）；否则 `/show/4-----<page>.html`。同形状数组；未知分类返回 `plugin` 错误 |
+| `category(cat, page)` | 「电影」→ `/channel/1.html`；「综艺纪录」（兼容别名「综艺」）→ `/channel/4.html`（综艺+纪录聚合）；`page>1` → `/show/<频道>-----<page>.html`。同形状数组；未知分类返回 `plugin` 错误 |
 | `search(kw)` | 先 GET `/search?k=...` 取隐藏域 `t`，再带 `t` 正式搜索（2 次 HTTP） |
 | `detail(url)` | 入参为 `/detail/<id>.html` 或裸 id。返回 `{"title","cover","description","episodes":[{"title","url"}],"playlines":[{"name","episodes":[{"title","url"}]}]}`。`episodes` 仍是第一条线路（向后兼容老宿主）；`playlines` 是**全部线路**（名称取自线路切换区，与剧集列表按顺序对应） |
 | `watch(url)` | 入参 `/play/<id>-<sid>-<nid>.html`。取 `playSource.src`；为空或非 `.m3u8`/`.mp4` 时，从播放页/详情页的 `episode-list` 里按 `data-index` 取同集其它线路（按页面线路顺序，最多 12 条）逐个尝试 |

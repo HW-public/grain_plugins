@@ -35,7 +35,7 @@ use serde_json::{json, Value};
 plugin_meta! {
     abiVersion: 1,
     "name": "毒蛇电影",
-    "version": "v0.4.4",
+    "version": "v0.4.5",
     "type": "movie",
     "package": "dushe3.app",
     "author": "grain-engine",
@@ -1209,24 +1209,28 @@ async fn do_latest(page: u32) -> Result<Value> {
     .await
 }
 
-/// 分类入口：仅「综艺纪录」（兼容别名「综艺」）。
-/// 第 1 页取 /channel/4.html（综艺+纪录聚合，60 条）；
-/// 第 2 页起取 /show/4-----<page>.html（同频道分页）。
+/// 分类入口：「电影」→ 频道 1（电影频道），「综艺纪录」（兼容别名「综艺」）
+/// → 频道 4（综艺+纪录聚合，约 60 条）。第 1 页取 `/channel/<频道>.html`；
+/// 第 2 页起沿用 `/show/<频道>-----<page>.html`。
 async fn do_category(cat: &str, page: u32) -> Result<Value> {
     let cat = cat.trim();
-    if cat != "综艺纪录" && cat != "综艺" {
-        return Ok(json!({
-            "code": "plugin",
-            "message": format!("unknown category: {}", cat),
-        }));
-    }
+    let tid: u32 = match cat {
+        "电影" => 1,
+        "综艺纪录" | "综艺" => 4,
+        _ => {
+            return Ok(json!({
+                "code": "plugin",
+                "message": format!("unknown category: {}", cat),
+            }));
+        }
+    };
     let p = if page < 1 { 1 } else { page };
     warm_cookie().await;
     with_mirror("category", |b| async move {
         let path = if p <= 1 {
-            "/channel/4.html".to_string()
+            format!("/channel/{}.html", tid)
         } else {
-            format!("/show/4-----{}.html", p)
+            format!("/show/{}-----{}.html", tid, p)
         };
         let html = fetch(&format!("{}{}", b, path), "category").await?;
         ensure_resource_base().await;
